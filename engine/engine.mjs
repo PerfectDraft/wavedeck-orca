@@ -19,6 +19,8 @@ const IDLE_PAUSE_MS = 5 * 60e3
 const IDLE_STOP_MS = 60e3
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
 const MODES = ['eco', 'video', 'ascii', 'dots']
+const BROWSERS = ['firefox', 'chrome', 'edge', 'brave', 'vivaldi', 'opera', 'chromium']
+const SEARCH_KINDS = ['songs', 'playlists', 'ytm']
 const isWin = process.platform === 'win32'
 const isUrl = (u) => typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim())
 const uid = () => Math.random().toString(36).slice(2, 10)
@@ -77,10 +79,14 @@ function run(cmd, args, { timeout = 60000 } = {}) {
 }
 
 function friendly(err) {
-  const e = (err || '').trim().split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || (err || '').trim().split(/\r?\n/).pop() || 'failed'
-  if (/private/i.test(e)) return 'that playlist or video is private. Set it to Unlisted on YouTube and paste it again'
+  const full = err || ''
+  if (/dpapi|could not copy chrome cookie|cookie database|failed to decrypt|cannot find.*cookies/i.test(full)) {
+    return 'Browser locked its cookies (common on Chrome/Edge on Windows). Use Firefox or paste cookies.txt instead'
+  }
+  const e = full.trim().split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || full.trim().split(/\r?\n/).pop() || 'failed'
+  if (/private/i.test(e)) return 'that playlist or video is private. Sign in to YouTube Music (ytm) or set it to Unlisted'
   if (/does not exist|not found|unavailable/i.test(e)) return 'YouTube says that link is unavailable'
-  if (/sign in|age/i.test(e)) return 'YouTube wants a sign-in for this one (age-restricted or members only)'
+  if (/sign in|age|login|cookies/i.test(e)) return 'YouTube requires sign-in — connect your YouTube Music account (ytm)'
   if (/unsupported url/i.test(e)) return 'that link is not something WaveDeck can play'
   return e.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/, '').slice(0, 200)
 }
@@ -95,16 +101,46 @@ const trackFrom = (e) => ({
   thumb: thumbOf(e),
 })
 
-export function createEngine({ post, store, log = console }) {
+export function createEngine({ post, store, secrets = null, log = console }) {
   const S = {
     tapes: [],
     queue: [], qi: -1, from: null,
     shuffle: false, repeat: false,
     player: { title: null, channel: null, pos: 0, dur: 0, paused: true, vol: 70, muted: false, speed: 1, loading: false, error: null, mpvAlive: false },
     view: { cols: 0, rows: 0, visible: false, color: true, mode: 'eco' },
+    auth: null,
     sleepUntil: null,
     busy: null,
     missing: [],
+  }
+
+  // ---------------------------------------------------------------- YouTube Music auth helpers
+  const tempCookiePath = path.join(os.tmpdir(), `wavedeck-cookies-${process.pid}.txt`)
+  let hasTempCookie = false
+  function clearTempCookie() {
+    if (hasTempCookie || fs.existsSync(tempCookiePath)) {
+      try { fs.unlinkSync(tempCookiePath) } catch (e) {}
+    }
+    hasTempCookie = false
+  }
+  function writeTempCookie(text) {
+    fs.writeFileSync(tempCookiePath, text, { encoding: 'utf8', mode: 0o600 })
+    hasTempCookie = true
+    return tempCookiePath
+  }
+  function ytdlAuthArgs(cfg = S.auth) {
+    if (!cfg) return []
+    if (cfg.kind === 'browser' && BROWSERS.includes(cfg.browser)) return ['--cookies-from-browser', cfg.browser]
+    if (cfg.kind === 'file' && cfg.filePath) return ['--cookies', cfg.filePath]
+    if (cfg.kind === 'text' && hasTempCookie) return ['--cookies', tempCookiePath]
+    return []
+  }
+  function mpvAuthArgs(cfg = S.auth) {
+    if (!cfg) return []
+    if (cfg.kind === 'browser' && BROWSERS.includes(cfg.browser)) return ['--ytdl-raw-options-append=cookies-from-browser=' + cfg.browser]
+    if (cfg.kind === 'file' && cfg.filePath) return ['--ytdl-raw-options-append=cookies=' + cfg.filePath.replace(/\\/g, '/')]
+    if (cfg.kind === 'text' && hasTempCookie) return ['--ytdl-raw-options-append=cookies=' + tempCookiePath.replace(/\\/g, '/')]
+    return []
   }
 
   async function checkTools() {
@@ -121,6 +157,7 @@ export function createEngine({ post, store, log = console }) {
   const save = () => store.set('wavedeck.v1', {
     tapes: S.tapes, vol: S.player.vol, muted: S.player.muted, speed: S.player.speed,
     shuffle: S.shuffle, repeat: S.repeat, color: S.view.color, mode: S.view.mode,
+    auth: S.auth,
   }).catch((e) => log.warn('save failed', e.message))
 
   const ensureSingles = () => {
@@ -139,6 +176,16 @@ export function createEngine({ post, store, log = console }) {
         S.repeat = !!d.repeat
         S.view.color = d.color ?? true
         S.view.mode = MODES.includes(d.mode) ? d.mode : 'eco'
+        if (d.auth && d.auth.kind) {
+          if (d.auth.kind === 'text' && secrets) {
+            const raw = await secrets.get('ytm.cookies').catch(() => null)
+            if (raw) { writeTempCookie(raw); S.auth = d.auth }
+          } else if (d.auth.kind === 'file' && d.auth.filePath && fs.existsSync(d.auth.filePath)) {
+            S.auth = d.auth
+          } else if (d.auth.kind === 'browser' && BROWSERS.includes(d.auth.browser)) {
+            S.auth = d.auth
+          }
+        }
       }
     } catch (e) { log.warn('load failed', e.message) }
     ensureSingles()
@@ -162,6 +209,7 @@ export function createEngine({ post, store, log = console }) {
       deckName: activeDeck ? activeDeck.name : null,
       hasNext: S.qi >= 0 && (S.qi + 1 < S.queue.length || S.repeat), hasPrev: S.qi >= 0,
       shuffle: S.shuffle, repeat: S.repeat, player: S.player, color: S.view.color, mode: S.view.mode,
+      auth: S.auth ? { kind: S.auth.kind, label: S.auth.label, browser: S.auth.browser || null, connectedAt: S.auth.connectedAt || null } : null,
       sleepUntil: S.sleepUntil, busy: S.busy, missing: S.missing, install: installHint(S.missing),
     }
   }
@@ -208,6 +256,7 @@ export function createEngine({ post, store, log = console }) {
       '--mute=' + (S.player.muted ? 'yes' : 'no'),
       '--speed=' + S.player.speed,
       '--audio-display=no', '--osc=no',
+      ...mpvAuthArgs(),
     ], { stdio: 'ignore', windowsHide: true })
     mpv = proc
     proc.on('exit', () => {
@@ -336,17 +385,145 @@ export function createEngine({ post, store, log = console }) {
     return { message: `sleep timer set for ${m} min` }
   }
 
+  // ---------------------------------------------------------------- YouTube Music auth & library
+  async function authConnect({ kind, browser, filePath, cookiesText }) {
+    let candidate = null
+    let wroteTemp = false
+    if (kind === 'browser') {
+      const b = String(browser || '').toLowerCase().trim()
+      if (!BROWSERS.includes(b)) throw new Error('unsupported browser: ' + b)
+      candidate = { kind: 'browser', browser: b, label: `browser: ${b}`, connectedAt: Date.now() }
+    } else if (kind === 'file') {
+      const fp = String(filePath || '').trim().replace(/^["']|["']$/g, '')
+      if (!fp || !fs.existsSync(fp)) throw new Error('cookies.txt file not found at that path')
+      candidate = { kind: 'file', filePath: fp, label: path.basename(fp), connectedAt: Date.now() }
+    } else if (kind === 'text') {
+      const txt = String(cookiesText || '').trim()
+      if (!txt || (!/youtube\.com/i.test(txt) && !/google\.com/i.test(txt))) {
+        throw new Error('paste a valid Netscape cookies.txt exported from music.youtube.com')
+      }
+      writeTempCookie(txt)
+      wroteTemp = true
+      candidate = { kind: 'text', label: 'cookies.txt (encrypted)', connectedAt: Date.now() }
+    } else {
+      throw new Error('choose browser, cookies.txt paste, or file path')
+    }
+
+    S.busy = { what: 'verifying YouTube Music sign-in', url: candidate.label }; pub()
+    try {
+      const args = [...ytdlAuthArgs(candidate), '-J', '--flat-playlist', '--no-warnings', '--playlist-end', '1', '--']
+      let ok = false, lastErr = null
+      for (const testUrl of ['https://music.youtube.com/playlist?list=LM', 'https://www.youtube.com/playlist?list=WL']) {
+        try {
+          const out = await run('yt-dlp', [...args, testUrl], { timeout: 35000 })
+          const d = JSON.parse(out)
+          if (d && (d._type === 'playlist' || d.title || Array.isArray(d.entries))) { ok = true; break }
+        } catch (e) { lastErr = e }
+      }
+      if (!ok) throw lastErr || new Error('could not verify YouTube Music session')
+      if (candidate.kind === 'text' && secrets) await secrets.set('ytm.cookies', String(cookiesText || '').trim())
+      S.auth = candidate
+      save(); pub()
+      if (mpv) {
+        const wasPlaying = !S.player.paused, curIdx = S.qi, curPos = clock()
+        shutdownMpv()
+        if (wasPlaying && curIdx >= 0) load(curIdx, { resume: curPos }).catch(() => {})
+      }
+      return { message: `YouTube Music connected (${candidate.label})` }
+    } catch (e) {
+      if (wroteTemp && (!S.auth || S.auth.kind !== 'text')) clearTempCookie()
+      throw e
+    } finally { S.busy = null; pub() }
+  }
+
+  async function authDisconnect() {
+    S.auth = null
+    clearTempCookie()
+    if (secrets) await secrets.delete('ytm.cookies').catch(() => {})
+    save(); pub()
+    if (mpv) shutdownMpv()
+    return { message: 'signed out of YouTube Music' }
+  }
+
+  async function syncLibrary({ which }) {
+    if (!S.auth) throw new Error('sign in to YouTube Music first')
+    const map = {
+      lm: { url: 'https://music.youtube.com/playlist?list=LM', name: 'YTM · Liked Music', limit: 200 },
+      ll: { url: 'https://www.youtube.com/playlist?list=LL', name: 'YouTube · Liked', limit: 200 },
+      wl: { url: 'https://www.youtube.com/playlist?list=WL', name: 'Watch Later', limit: 200 },
+      history: { url: 'https://www.youtube.com/feed/history', name: 'Listening History', limit: 50 },
+    }
+    const spec = map[which]
+    if (!spec) throw new Error('unknown library source')
+    S.busy = { what: 'syncing ' + spec.name, url: spec.url }; pub()
+    try {
+      const raw = await run('yt-dlp', [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--playlist-end', String(spec.limit), '--', spec.url], { timeout: 120000 })
+      const d = JSON.parse(raw)
+      const tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
+      const existing = S.tapes.find((t) => t.kind === 'youtube' && t.url === spec.url)
+      if (existing) {
+        existing.tracks = tracks; existing.syncedAt = Date.now(); save()
+        return { tape: existing.id, message: `synced “${existing.name}”: ${tracks.length} tracks` }
+      }
+      const t = { id: uid(), name: spec.name, kind: 'youtube', url: spec.url, syncedAt: Date.now(), tracks }
+      S.tapes.unshift(t); save()
+      return { tape: t.id, message: `imported “${t.name}” (${tracks.length} tracks)` }
+    } finally { S.busy = null; pub() }
+  }
+
   // ---------------------------------------------------------------- search & decks
-  async function search({ query }) {
+  async function search({ query, kind = 'songs' }) {
     const q = String(query || '').trim()
     if (!q) throw new Error('type something to search')
-    S.busy = { what: 'searching YouTube', url: q }; pub()
+    const mode = SEARCH_KINDS.includes(kind) ? kind : 'songs'
+    const label = mode === 'playlists' ? 'searching playlists' : mode === 'ytm' ? 'searching YouTube Music' : 'searching songs'
+    S.busy = { what: label, url: q }; pub()
     try {
-      const raw = await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', 'ytsearch5:' + q], { timeout: 60000 })
+      let args
+      if (mode === 'playlists') {
+        const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAw%3D%3D`
+        args = [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--playlist-end', '8', '--', searchUrl]
+      } else if (mode === 'ytm') {
+        const searchUrl = `https://music.youtube.com/search?q=${encodeURIComponent(q)}`
+        args = [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--playlist-end', '16', '--', searchUrl]
+      } else {
+        args = [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--', 'ytsearch8:' + q]
+      }
+      const raw = await run('yt-dlp', args, { timeout: 60000 })
       const d = JSON.parse(raw)
-      const results = (d.entries || []).filter((e) => e && (e.url || e.id)).slice(0, 5).map(trackFrom)
-      return { query: q, results }
+      const entries = d.entries || []
+      if (mode === 'playlists') {
+        const seen = new Set()
+        const results = []
+        for (const e of entries) {
+          if (!e || !e.title) continue
+          const url = e.url && isUrl(e.url) ? e.url : e.id ? `https://www.youtube.com/playlist?list=${e.id}` : null
+          if (!url || !/list=/.test(url) || seen.has(url)) continue
+          seen.add(url)
+          results.push({
+            kind: 'playlist',
+            id: e.id || uid(),
+            url,
+            title: e.title,
+            channel: e.channel || e.uploader || null,
+            count: e.playlist_count || null,
+          })
+          if (results.length >= 8) break
+        }
+        return { kind: mode, query: q, results }
+      }
+      const filtered = mode === 'ytm'
+        ? entries.filter((e) => e && e.title && e.url && /watch\?v=/.test(e.url))
+        : entries.filter((e) => e && (e.url || e.id))
+      const results = filtered.slice(0, 8).map((e) => ({ kind: 'track', ...trackFrom(e) }))
+      return { kind: mode, query: q, results }
     } finally { S.busy = null; pub() }
+  }
+
+  async function importPlaylist({ url, playNow }) {
+    const r = await add({ url })
+    if (playNow && r && r.tape) await play({ id: r.tape })
+    return r
   }
 
   async function addTrack({ track, into, playNow }) {
@@ -361,12 +538,12 @@ export function createEngine({ post, store, log = console }) {
     return { tape: target.id, message: playNow ? `playing “${track.title}”` : `added “${track.title}” to “${target.name}”` }
   }
 
-  async function add({ url, into }) {
-    if (!isUrl(url)) return search({ query: url })
+  async function add({ url, into, searchKind = 'songs' }) {
+    if (!isUrl(url)) return search({ query: url, kind: searchKind })
     url = url.trim()
     S.busy = { what: 'reading the link', url }; pub()
     try {
-      const raw = await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', url], { timeout: 120000 })
+      const raw = await run('yt-dlp', [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--', url], { timeout: 120000 })
       const d = JSON.parse(raw)
       if (d._type === 'playlist') {
         const tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
@@ -392,7 +569,8 @@ export function createEngine({ post, store, log = console }) {
     if (t.kind !== 'youtube') throw new Error('only YouTube playlists can be synced')
     S.busy = { what: 'syncing ' + t.name, url: t.url }; pub()
     try {
-      const d = JSON.parse(await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', t.url], { timeout: 120000 }))
+      const limitArgs = /feed\/history/.test(t.url) ? ['--playlist-end', '50'] : []
+      const d = JSON.parse(await run('yt-dlp', [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', ...limitArgs, '--', t.url], { timeout: 120000 }))
       const before = t.tracks.length
       t.tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
       t.syncedAt = Date.now(); save()
@@ -587,7 +765,7 @@ export function createEngine({ post, store, log = console }) {
   async function videoUrl(t) {
     const hit = vurls.get(t.url)
     if (hit && Date.now() - hit.at < 3600e3) return hit.url
-    const out = await run('yt-dlp', ['-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', t.url], { timeout: 60000 })
+    const out = await run('yt-dlp', [...ytdlAuthArgs(), '-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', t.url], { timeout: 60000 })
     const url = out.split(/\r?\n/).map((s) => s.trim()).find(isUrl)
     if (!url) throw new Error('no video stream')
     if (vurls.size >= MAX_VURLS) vurls.delete(vurls.keys().next().value)
@@ -700,12 +878,14 @@ export function createEngine({ post, store, log = console }) {
   function dispose() {
     if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null }
     shutdownMpv()
+    clearTempCookie()
     if (!isWin) try { fs.unlinkSync(sockPath) } catch (e) {}
   }
 
   const handlers = {
     'wd.state': async () => { await ready; return snapshot() },
-    'wd.tracks': tracks, 'wd.add': add, 'wd.search': search, 'wd.addTrack': addTrack,
+    'wd.tracks': tracks, 'wd.add': add, 'wd.search': search, 'wd.addTrack': addTrack, 'wd.importPlaylist': importPlaylist,
+    'wd.authConnect': authConnect, 'wd.authDisconnect': authDisconnect, 'wd.syncLibrary': syncLibrary,
     'wd.sync': sync, 'wd.create': create, 'wd.rename': rename, 'wd.delete': del,
     'wd.removeTrack': removeTrack, 'wd.copy': copy, 'wd.moveTape': moveTape,
     'wd.play': play, 'wd.toggle': toggle, 'wd.next': () => next(false), 'wd.prev': prev,

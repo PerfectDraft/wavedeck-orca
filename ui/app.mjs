@@ -1,4 +1,4 @@
-// WaveDeck: low-RAM YouTube audio & visual deck in your Orca sidebar.
+// WaveDeck: Orca-native YouTube & YouTube Music audio/visual deck.
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.mjs'
 
 // ------------------------------------------------------------------ bridge
@@ -28,6 +28,27 @@ const bridge = orca
       return { request, on }
     })()
 
+// ------------------------------------------------------------------ icons (Lucide-style)
+const I = {
+  play: html`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4.8v14.4a1 1 0 0 0 1.5.86l12-7.2a1 1 0 0 0 0-1.72l-12-7.2A1 1 0 0 0 6 4.8Z"/></svg>`,
+  pause: html`<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1.2"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.2"/></svg>`,
+  prev: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 20 9 12l10-8v16Z"/><path d="M5 19V5"/></svg>`,
+  next: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/></svg>`,
+  shuffle: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></svg>`,
+  repeat: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>`,
+  vol: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+  mute: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>`,
+  search: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`,
+  list: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>`,
+  disc: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`,
+  music: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+  plus: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+  x: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  sync: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`,
+  help: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>`,
+  user: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>`,
+}
+
 // ------------------------------------------------------------------ helpers
 const mmss = (s) => {
   if (!s && s !== 0) return '--:--'
@@ -44,7 +65,6 @@ const ago = (t) => {
   const s = Math.max(0, (Date.now() - t) / 1000)
   return s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h'
 }
-const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 const SLEEP_STEPS = [0, 15, 30, 45, 60]
 const css = (v, d) => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || d
 const clean = (e) => String((e && e.message) || e || 'something went wrong').replace(/^(Error: )+/, '')
@@ -65,7 +85,7 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v)
 const unb64 = typeof Uint8Array.fromBase64 === 'function' ? (s) => Uint8Array.fromBase64(s)
   : (s) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u }
 
-function Screen({ color, mode, title, playing }) {
+function Screen({ color, mode, title, playing, onToggleColor }) {
   const cv = useRef(null), box = useRef(null), last = useRef(null)
   const dims = useRef({ cols: 0, rows: 0, cw: 5, ch: 8, W: 0, H: 0 })
   const live = useRef({ color, mode, title, playing }); live.current = { color, mode, title, playing }
@@ -77,19 +97,19 @@ function Screen({ color, mode, title, playing }) {
     const gl = document.createElement('canvas'), gctx = gl.getContext('2d')
     let img = null, visible = true, raf = 0, idleT = 0, dpr = 1
     const timers = new Set()
-    const fx = { tuneAt: -1e9, firstAt: -1e9, lv: 0, slow: 0, env: 0, bars: new Float32Array(20) }
+    const fx = { tuneAt: -1e9, firstAt: -1e9, lv: 0, slow: 0, env: 0, bars: new Float32Array(24) }
     const isVideo = () => live.current.mode === 'video'
     const isEco = () => live.current.mode === 'eco'
     const size = () => FONT[live.current.mode] || 6
     const font = () => `${size()}px "JetBrains Mono", ui-monospace, monospace`
 
     function measure() {
-      const r = box.current.getBoundingClientRect(), avail = Math.max(80, r.width - 4)
+      const r = box.current.getBoundingClientRect(), avail = Math.max(80, r.width - 2)
       dpr = Math.min(devicePixelRatio || 1, 2)
       let cols, rows, cw, ch
       if (isEco()) {
-        cols = 64; rows = 36
-        cw = avail / cols; ch = (avail * 9 / 16) / rows
+        cols = 64; rows = 24
+        cw = avail / cols; ch = Math.max(66, Math.min(88, avail * 0.28)) / rows
       } else if (isVideo()) {
         cols = Math.min(MAXPX, Math.floor(avail / 2)); rows = Math.round((cols * 9) / 16)
         cw = ch = avail / cols
@@ -113,7 +133,7 @@ function Screen({ color, mode, title, playing }) {
       const { W, H } = dims.current
       gctx.imageSmoothingEnabled = true
       gctx.clearRect(0, 0, gl.width, gl.height); gctx.drawImage(src, 0, 0, gl.width, gl.height)
-      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = clamp(base + fx.env * 0.5 * beat, 0, 1)
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = clamp(base + fx.env * 0.45 * beat, 0, 1)
       ctx.imageSmoothingEnabled = true; ctx.drawImage(gl, 0, 0, W, H); ctx.restore()
     }
     function pulse() { fx.env = Math.max(clamp((fx.lv - fx.slow) * 2.6, 0, 1), fx.env * 0.82) }
@@ -122,18 +142,14 @@ function Screen({ color, mode, title, playing }) {
       const { cols, rows, W, H } = dims.current
       if (!img || px.width !== cols || px.height !== rows) { px.width = cols; px.height = rows; img = pctx.createImageData(cols, rows) }
       const d = img.data, mono = !live.current.color, n = cols * rows
-      let sum = 0
-      for (let j = 0; j < n * 3; j += 30) sum += rgb[j + 1]
-      const bright = sum / (n / 10) / 255
       for (let i = 0, j = 0, k = 0; i < n; i++, j += 3, k += 4) {
-        if (mono) { const y = 0.2126 * rgb[j] + 0.7152 * rgb[j + 1] + 0.0722 * rgb[j + 2]; d[k] = y; d[k + 1] = y * 0.7; d[k + 2] = y * 0.32 }
+        if (mono) { const y = 0.2126 * rgb[j] + 0.7152 * rgb[j + 1] + 0.0722 * rgb[j + 2]; d[k] = y; d[k + 1] = y * 0.74; d[k + 2] = y * 0.36 }
         else { d[k] = rgb[j]; d[k + 1] = rgb[j + 1]; d[k + 2] = rgb[j + 2] }
         d[k + 3] = 255
       }
       pctx.putImageData(img, 0, 0)
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium'
       ctx.drawImage(px, 0, 0, W, H)
-      glow(px, 0.22 * (1 - bright) ** 2, 1 - bright * 0.8)
     }
 
     function paintText(f, rgb) {
@@ -141,7 +157,7 @@ function Screen({ color, mode, title, playing }) {
       ctx.font = font(); ctx.textBaseline = 'top'
       const lines = f.chars.split('\n'), fc = f.cols || cols
       if (!rgb) {
-        ctx.fillStyle = css('--acc', '#ffb454')
+        ctx.fillStyle = css('--acc', '#e5a853')
         for (let y = 0; y < lines.length; y++) ctx.fillText(lines[y], 0, y * ch)
       } else {
         let prev = ''
@@ -150,128 +166,70 @@ function Screen({ color, mode, title, playing }) {
           for (let x = 0; x < L.length; x++) {
             const s = L[x]; if (s === ' ' || s === '⠀') continue
             const k = (y * fc + x) * 3, r = rgb[k], g = rgb[k + 1], b = rgb[k + 2]
-            const mx = Math.max(r, g, b, 1), lift = Math.min(2.4, 210 / mx)
+            const mx = Math.max(r, g, b, 1), lift = Math.min(2.3, 210 / mx)
             const st = `rgb(${Math.min(255, r * lift) | 0},${Math.min(255, g * lift) | 0},${Math.min(255, b * lift) | 0})`
             if (st !== prev) { ctx.fillStyle = st; prev = st }
             ctx.fillText(s, x * cw, y * ch)
           }
         }
       }
-      glow(c, 0.3)
+      glow(c, 0.22)
     }
 
-    function paint(f, t) {
+    function paint(f) {
       const { W, H } = dims.current
-      ctx.fillStyle = css('--screen', '#07080b'); ctx.fillRect(0, 0, W, H)
+      ctx.fillStyle = css('--screen', '#11110f'); ctx.fillRect(0, 0, W, H)
       const rgb = f.colors ? (f._rgb ||= unb64(f.colors)) : null
       if (f.mode === 'video') { if (rgb) paintVideo(rgb) } else paintText(f, live.current.color ? rgb : null)
-      const age = t - fx.firstAt
-      if (age < 420) {
-        const k = 1 - age / 420
-        for (let i = 0; i < 6; i++) {
-          const y = Math.random() * H, h = 2 + Math.random() * H * 0.08, dx = (Math.random() - 0.5) * W * 0.12 * k
-          ctx.drawImage(c, 0, y * dpr, c.width, h * dpr, dx, y, W, h)
-        }
-      }
     }
 
-    function staticNoise(t) {
-      const { W, H } = dims.current
-      const w = 96, h = 54
-      if (px.width !== w || px.height !== h) { px.width = w; px.height = h; img = null }
-      const im = pctx.createImageData(w, h), d = im.data, band = ((t / 6) % (h + 20)) - 10
-      for (let y = 0; y < h; y++) {
-        const boost = Math.abs(y - band) < 3 ? 1.6 : 1
-        for (let x = 0; x < w; x++) {
-          const k = (y * w + x) * 4, v = Math.random() * 110 * boost
-          d[k] = v; d[k + 1] = v; d[k + 2] = v * 1.05; d[k + 3] = 255
-        }
-      }
-      pctx.putImageData(im, 0, 0)
-      ctx.imageSmoothingEnabled = false; ctx.drawImage(px, 0, 0, W, H)
-      img = null
-    }
-
-    // Eco mode: zero-ffmpeg reactive spectrum + sleek deck readout
+    // Eco mode: compact, warm Orca-native rounded-pill audio spectrum (0 MB video RAM)
     function ecoViz(t) {
       const { W, H } = dims.current
-      const bg = css('--screen', '#07080b'), acc = css('--acc', '#ffb454'), dim = css('--dim', '#6c6f7a'), fg = css('--fg', '#e6e1d6')
+      const bg = css('--screen', '#11110f'), acc = css('--acc', '#e5a853'), dim = css('--dim', '#928e86'), fg = css('--fg', '#e8e4dc')
       ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H)
-      const n = fx.bars.length, pad = 16, bw = (W - pad * 2) / n, maxH = H * 0.52, baseY = H - 14
+      const n = fx.bars.length, pad = 14, bw = (W - pad * 2) / n, maxH = H * 0.56, midY = H * 0.56
       const active = live.current.playing
       for (let i = 0; i < n; i++) {
-        const shape = Math.sin((i / (n - 1)) * Math.PI) * 0.55 + 0.45
-        const wave = 0.5 + 0.5 * Math.sin(t / 190 + i * 0.65) * Math.cos(t / 310 - i * 0.3)
-        const target = active ? clamp((0.18 + fx.lv * 0.85) * shape * (0.45 + wave * 0.75), 0.06, 1) : 0.05
+        const shape = Math.sin((i / (n - 1)) * Math.PI) * 0.65 + 0.35
+        const wave = 0.5 + 0.5 * Math.sin(t / 190 + i * 0.6) * Math.cos(t / 300 - i * 0.28)
+        const target = active ? clamp((0.18 + fx.lv * 0.85) * shape * (0.45 + wave * 0.72), 0.08, 1) : 0.08
         fx.bars[i] = fx.bars[i] * 0.68 + target * 0.32
-        const bh = Math.max(2, fx.bars[i] * maxH)
-        ctx.fillStyle = live.current.color && fx.bars[i] > 0.65 ? fg : acc
-        ctx.globalAlpha = active ? 0.35 + fx.bars[i] * 0.65 : 0.25
-        ctx.fillRect(pad + i * bw + 1, baseY - bh, Math.max(2, bw - 3), bh)
+        const bh = Math.max(4, fx.bars[i] * maxH), rw = Math.max(2.5, bw - 4)
+        const x = pad + i * bw + (bw - rw) / 2, y = midY - bh / 2
+        ctx.fillStyle = live.current.color && fx.bars[i] > 0.62 ? fg : acc
+        ctx.globalAlpha = active ? 0.32 + fx.bars[i] * 0.68 : 0.2
+        ctx.beginPath()
+        ctx.roundRect ? ctx.roundRect(x, y, rw, bh, 99) : ctx.rect(x, y, rw, bh)
+        ctx.fill()
       }
       ctx.globalAlpha = 1
-      ctx.font = '9px "JetBrains Mono", ui-monospace, monospace'; ctx.textBaseline = 'top'
+      ctx.font = '500 10px "Segoe UI", system-ui, sans-serif'; ctx.textBaseline = 'top'
       ctx.fillStyle = dim
-      ctx.fillText(active ? 'ECO · AUDIO ONLY (0 MB VIDEO)' : 'ECO · STANDBY', pad, 10)
-      if (live.current.title) {
-        ctx.fillStyle = fg
-        const maxCh = Math.max(12, Math.floor((W - pad * 2) / 5.5))
-        const label = live.current.title.length > maxCh ? live.current.title.slice(0, maxCh - 1) + '…' : live.current.title
-        ctx.fillText(label, pad, 24)
-      }
+      ctx.fillText(active ? 'Eco audio · 0 MB video' : 'Eco audio · standby', pad, 8)
     }
 
-    const REEL = ['|', '/', '─', '\\']
-    function cassette(t) {
+    function idlePlaceholder() {
       const { W, H } = dims.current
-      const fs = 7, cw = fs * 0.6, ch = fs * 1.15, cols = Math.floor(W / cw), rows = Math.floor(H / ch)
-      const fg = css('--fg', '#e6e1d6'), dim = css('--dim', '#6c6f7a'), acc = css('--acc', '#ffb454'), bg = css('--screen', '#07080b')
-      ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H)
-      ctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`; ctx.textBaseline = 'top'
-      const spin = live.current.title ? REEL[Math.floor(t / 140) % 4] : '·'
-      const label = (live.current.title || 'insert a deck').slice(0, 22).padEnd(22, ' ')
-      const art = [
-        '╭────────────────────────────╮',
-        '│ ┌────────────────────────┐ │',
-        `│ │ ${label} │ │`,
-        '│ └────────────────────────┘ │',
-        '│    ╭───╮  ┌──────┐  ╭───╮  │',
-        `│    │ ${spin} │  │▒▒▒▒▒▒│  │ ${spin} │  │`,
-        '│    ╰───╯  └──────┘  ╰───╯  │',
-        '│     ╱‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾╲     │',
-        '╰────────────────────────────╯',
-      ]
-      const w = art[0].length, x0 = Math.max(0, Math.floor((cols - w) / 2)), y0 = Math.max(0, Math.floor((rows - art.length) / 2))
-      ctx.fillStyle = dim; ctx.globalAlpha = 0.3
-      const hiss = ' .·:'
-      for (let y = 0; y < rows; y++) {
-        let s = ''
-        for (let x = 0; x < cols; x++) {
-          const v = Math.sin(x * 0.31 + y * 0.7 + t / 900) + Math.sin(x * 0.07 - t / 1300 + y * 0.2)
-          s += hiss[Math.max(0, Math.min(3, Math.floor((v + 2) * 0.55)))]
-        }
-        ctx.fillText(s, 0, y * ch)
-      }
-      ctx.globalAlpha = 1
-      for (let i = 0; i < art.length; i++) {
-        ctx.fillStyle = bg; ctx.fillRect((x0 - 1) * cw, (y0 + i) * ch, (w + 2) * cw, ch)
-        ctx.fillStyle = i === 2 ? acc : fg; ctx.fillText(art[i], x0 * cw, (y0 + i) * ch)
-      }
+      ctx.fillStyle = css('--screen', '#11110f'); ctx.fillRect(0, 0, W, H)
+      ctx.font = '500 11px "Segoe UI", system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      ctx.fillStyle = css('--dim', '#928e86')
+      ctx.fillText(live.current.title ? 'Loading video…' : 'Select a track to play', W / 2, H / 2)
+      ctx.textAlign = 'left'
     }
 
-    const stage = (t) => (isEco() ? 'eco' : last.current ? (t - fx.firstAt < 420 ? 'settle' : 'live') : live.current.title && t - fx.tuneAt < 1300 ? 'static' : 'cassette')
+    const stage = () => (isEco() ? 'eco' : last.current ? 'live' : 'idle')
     function draw(t) {
-      const st = stage(t)
+      const st = stage()
       if (st === 'eco') ecoViz(t)
-      else if (st === 'cassette') cassette(t)
-      else if (st === 'static') staticNoise(t)
-      else paint(last.current, t)
+      else if (st === 'live') paint(last.current)
+      else idlePlaceholder()
     }
     function loop(t) {
       raf = 0; if (!visible) return
-      const st = stage(t)
-      if (st === 'live') return
-      const step = st === 'eco' ? (live.current.playing ? 100 : 350) : st === 'cassette' ? 140 : 40
+      const st = stage()
+      if (st !== 'eco') { draw(t); return }
+      const step = live.current.playing ? 100 : 400
       if (t - idleT > step) { idleT = t; draw(t) }
       raf = requestAnimationFrame(loop)
     }
@@ -287,10 +245,8 @@ function Screen({ color, mode, title, playing }) {
         f.cols = b.cols; f.mode = b.mode || want
         const id = setTimeout(() => {
           timers.delete(id)
-          const now = performance.now()
-          if (!last.current) { fx.firstAt = now; kick() }
           last.current = f; pulse()
-          if (visible) paint(f, now)
+          if (visible) paint(f)
         }, f.d)
         timers.add(id)
       }
@@ -305,9 +261,9 @@ function Screen({ color, mode, title, playing }) {
     document.addEventListener('visibilitychange', vis)
     document.fonts.ready.then(measure)
     api.current = {
-      measure: () => { clearTimers(); fx.tuneAt = performance.now(); measure(); kick() },
+      measure: () => { clearTimers(); measure(); kick() },
       draw: () => { draw(performance.now()); kick() },
-      tune: () => { clearTimers(); last.current = null; fx.tuneAt = performance.now(); kick() },
+      tune: () => { clearTimers(); last.current = null; kick() },
     }
     kick()
     return () => {
@@ -319,33 +275,26 @@ function Screen({ color, mode, title, playing }) {
   useEffect(() => { api.current.measure && api.current.measure() }, [mode])
   useEffect(() => { api.current.draw && api.current.draw() }, [color, playing])
   useEffect(() => { api.current.tune && api.current.tune() }, [title])
-  return html`<div class="screen" ref=${box}><canvas ref=${cv} aria-label="WaveDeck screen"></canvas><div class="scan" aria-hidden="true"></div></div>`
+  return html`<div class="screen" ref=${box}>
+    <canvas ref=${cv} aria-label="WaveDeck visual"></canvas>
+    <div class="screen-overlay">
+      <button class="screen-pill" onClick=${onToggleColor} title="Toggle colour / monochrome (c)">${color ? 'Colour' : 'Mono'}</button>
+    </div>
+  </div>`
 }
 
-// ------------------------------------------------------------------ text-drawn controls
-function useCols(ref) {
-  const [n, setN] = useState(30)
-  useEffect(() => {
-    const el = ref.current; if (!el) return
-    const probe = document.createElement('span'); probe.textContent = '0000000000'; probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre'; el.appendChild(probe)
-    const ro = new ResizeObserver(() => setN(Math.max(8, Math.floor(el.clientWidth / (probe.getBoundingClientRect().width / 10)))))
-    ro.observe(el); return () => { ro.disconnect(); probe.remove() }
-  }, [])
-  return n
-}
-function Progress({ pos, dur, onSeek }) {
-  const ref = useRef(null), n = useCols(ref)
-  const k = dur > 0 ? Math.min(n - 1, Math.round((pos / dur) * (n - 1))) : 0
-  const bar = '━'.repeat(k) + '●' + '─'.repeat(Math.max(0, n - k - 1))
-  const click = (e) => { if (!dur) return; const r = ref.current.getBoundingClientRect(); onSeek(((e.clientX - r.left) / r.width) * dur) }
-  return html`<div class="prog" ref=${ref} onClick=${click} role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax=${Math.round(dur || 0)} aria-valuenow=${Math.round(pos)} title="click to jump"><span class="done">${bar.slice(0, k + 1)}</span>${bar.slice(k + 1)}</div>`
-}
-function Volume({ v, muted, onSet, onMute }) {
-  const blocks = 10, on = muted ? 0 : Math.round((v / 100) * blocks)
-  return html`<span class="vol" onWheel=${(e) => { e.preventDefault(); onSet(v + (e.deltaY < 0 ? 5 : -5)) }} title=${'volume ' + v + '% (scroll, + / -, m to mute)'}>
-    <button class=${'pill' + (muted ? ' on' : '')} onClick=${onMute} title="mute / unmute (m)">${muted ? 'muted' : 'vol'}</button>
-    ${' '}${Array.from({ length: blocks }, (_, i) => html`<button class=${i < on ? 'on' : ''} onClick=${() => onSet(((i + 1) / blocks) * 100)} aria-label=${'volume ' + (i + 1) * 10}>${i < on ? '█' : '░'}</button>`)} <span class="pc">${v}%</span>
-  </span>`
+// ------------------------------------------------------------------ capsule bars
+function PillBar({ value, max, accent, label, onChange }) {
+  const ref = useRef(null)
+  const pct = max > 0 ? clamp((value / max) * 100, 0, 100) : 0
+  const pick = (e) => {
+    if (!max || !ref.current) return
+    const r = ref.current.getBoundingClientRect()
+    onChange(clamp((e.clientX - r.left) / r.width, 0, 1) * max)
+  }
+  return html`<div class="bar-wrap" ref=${ref} onClick=${pick} role="slider" aria-label=${label} aria-valuemin="0" aria-valuemax=${Math.round(max || 0)} aria-valuenow=${Math.round(value)}>
+    <div class="bar-track"><div class=${'bar-fill' + (accent ? ' acc' : '')} style=${{ width: pct + '%' }}></div></div>
+  </div>`
 }
 
 // ------------------------------------------------------------------ app
@@ -358,6 +307,12 @@ function App() {
   const [detail, setDetail] = useState(null)
   const [filter, setFilter] = useState('')
   const [searchRes, setSearchRes] = useState(null)
+  const [searchKind, setSearchKind] = useState('songs')
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authTab, setAuthTab] = useState('text')
+  const [authBrowser, setAuthBrowser] = useState('firefox')
+  const [authFile, setAuthFile] = useState('')
+  const [authCookies, setAuthCookies] = useState('')
   const [sel, setSel] = useState(0)
   const [naming, setNaming] = useState(null)
   const [confirmDel, setConfirmDel] = useState(false)
@@ -402,10 +357,8 @@ function App() {
   const sleepLeft = s && s.sleepUntil ? Math.max(0, Math.ceil((s.sleepUntil - Date.now()) / 60e3)) : 0
   useTicker(250, playing)
   useTicker(1000, !!(fleet && fleet.calling && fleet.calling.length) || !!sleepLeft)
-  useTicker(90, !!(s && s.busy) || !!(p && p.loading))
 
   const pos = p ? Math.min(p.dur || Infinity, p.pos + (playing && !p.loading ? ((Date.now() - stamp) / 1000) * (p.speed || 1) : 0)) : 0
-  const spin = SPIN[Math.floor(Date.now() / 90) % SPIN.length]
   const from = s && tapes.find((t) => t.id === s.from)
   const cur = s && s.current
   const mixes = tapes.filter((t) => t.kind === 'mix')
@@ -422,10 +375,34 @@ function App() {
     e.preventDefault()
     const u = url.trim(); if (!u) return
     setUrl('')
-    const r = await call('wd.add', { url: u, into: target && target.id })
+    const r = await call('wd.add', { url: u, into: target && target.id, searchKind })
     if (r && r.results) { setSearchRes(r); return }
     setSearchRes(null)
     if (r && r.tape && !(open && open.id === r.tape)) setOpenId(r.tape)
+  }
+
+  const switchSearchKind = async (kind) => {
+    setSearchKind(kind)
+    if (searchRes && searchRes.query && searchRes.kind !== kind) {
+      const r = await call('wd.search', { query: searchRes.query, kind })
+      if (r && r.results) setSearchRes(r)
+    }
+  }
+
+  const connectAuth = async (e) => {
+    e && e.preventDefault()
+    const payload = authTab === 'browser'
+      ? { kind: 'browser', browser: authBrowser }
+      : authTab === 'file'
+        ? { kind: 'file', filePath: authFile }
+        : { kind: 'text', cookiesText: authCookies }
+    const r = await call('wd.authConnect', payload)
+    if (r) setAuthCookies('')
+  }
+
+  const syncLib = async (which) => {
+    const r = await call('wd.syncLibrary', { which })
+    if (r && r.tape) setOpenId(r.tape)
   }
 
   const cycleSleep = () => {
@@ -448,7 +425,7 @@ function App() {
 
   useEffect(() => {
     const h = (e) => {
-      if (e.target && e.target.tagName === 'INPUT') { if (e.key === 'Escape') { e.target.blur(); setNaming(null) } return }
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) { if (e.key === 'Escape') { e.target.blur(); setNaming(null) } return }
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key, n = rows.length
       if (k === ' ') { e.preventDefault(); call('wd.toggle') }
@@ -475,130 +452,231 @@ function App() {
   }, [s, p, rows, sel, open, searchRes])
 
   const nCall = fleet && fleet.calling ? fleet.calling.length : 0
-  const fresh = tapes.length <= 1 && !tapes.some((t) => t.count)
+  const nWork = fleet && fleet.working ? fleet.working.length : 0
 
-  return html`<div class="tape">
-    <header class="top">
-      <span class="brand">wavedeck<span class="blink">_</span></span>
-      <span class="sig" title=${p && p.mpvAlive ? 'mpv active (3MiB cache)' : 'mpv asleep (0 MB RAM)'}>
-        ${playing ? html`<span class="rec">●</span> playing` : p && p.title ? '‖ paused' : 'idle'}
-        <button class="q" onClick=${() => setHelp(!help)} aria-label="Keys and help" aria-pressed=${help}>?</button>
-      </span>
-    </header>
-
-    ${s && s.missing && s.missing.length ? html`<section class="box needs">
-      <span class="legend">needs ${s.missing.length === 1 ? 'one thing' : s.missing.length + ' things'}</span>
-      <p>WaveDeck plays music through free tools that are not on this machine yet: <b>${s.missing.join(', ')}</b>. Install ${s.missing.length === 1 ? 'it' : 'them'} in a terminal:</p>
-      ${s.install && html`<pre class="cmd">${s.install.cmd}</pre>`}
-      ${s.install && s.install.note && html`<p class="dim">${s.install.note}</p>`}
-      <button onClick=${() => call('wd.recheck')}>[ check again ]</button>
+  return html`<div class="wd">
+    ${s && s.missing && s.missing.length ? html`<section class="card warn">
+      <div class="card-hd">
+        <div class="card-title"><strong>Setup required</strong><span class="sub">· ${s.missing.join(', ')}</span></div>
+        <button class="chip-btn pri" onClick=${() => call('wd.recheck')}>Check again</button>
+      </div>
+      <div class="panel-body">
+        <p>Install the missing tools in a terminal to start playback:</p>
+        ${s.install && html`<pre class="cmd-pre">${s.install.cmd}</pre>`}
+        ${s.install && s.install.note && html`<p>${s.install.note}</p>`}
+      </div>
     </section>` : null}
 
-    <section class="box deck">
-      <span class="legend">
-        <span class="seg" role="radiogroup" aria-label="Display mode (d)">
-          ${[['eco', 'audio only, 0 MB video'], ['video', 'live video'], ['ascii', 'ASCII art'], ['dots', 'braille dots']].map(([m, tip]) => html`<button role="radio" aria-checked=${!!s && s.mode === m} class=${s && s.mode === m ? 'on' : ''} onClick=${() => call('wd.opt', { mode: m })} title=${tip + ' · d switches'}>${m}</button>`)}
-        </span>
-        <button class=${'chip' + (s && s.color ? ' on' : '')} aria-pressed=${!!(s && s.color)} onClick=${() => call('wd.opt', { color: !s.color })} title="colour or amber mono (c)">${s && !s.color ? '○ mono' : '● colour'}</button>
-      </span>
-      <${Screen} color=${s ? s.color : true} mode=${s ? s.mode : 'eco'} title=${p && p.title} playing=${playing} />
-      <div class="np">
-        <div class="t" title=${p && p.title}>${p && p.title ? p.title : 'nothing playing'}</div>
-        <div class="m">${p && p.loading ? html`<span class="acc">${spin}</span> loading…` : from ? html`from <button class="lnk" onClick=${() => setOpenId(from.id)}>${from.name}</button> · ${s.qi + 1} of ${s.qn}${p.channel ? ' · ' + p.channel : ''}` : 'pick a deck below, search YouTube, or paste a link'}</div>
-        <div class="time"><span>${mmss(pos)}</span><${Progress} pos=${pos} dur=${p ? p.dur : 0} onSeek=${(t) => call('wd.seek', { t })} /><span>${mmss(p && p.dur)}</span></div>
-        <div class="ctl">
-          <button onClick=${() => call('wd.prev')} disabled=${!s || !s.hasPrev} title="previous (p)">|◀</button>
-          <button class="play" onClick=${() => call('wd.toggle')} title="play / pause (space)">${playing ? '‖' : '▶'}</button>
-          <button onClick=${() => call('wd.next')} disabled=${!s || !s.hasNext} title=${s && s.qi >= 0 && !s.hasNext ? 'last track. Turn on loop to go round' : 'next (n)'}>▶|</button>
-          <span class="sp"></span>
-          <button class=${'tog' + (s && s.shuffle ? ' on' : '')} onClick=${() => call('wd.opt', { shuffle: !s.shuffle })} aria-pressed=${!!(s && s.shuffle)} title="shuffle (s)">shuf</button>
-          <button class=${'tog' + (s && s.repeat ? ' on' : '')} onClick=${() => call('wd.opt', { repeat: !s.repeat })} aria-pressed=${!!(s && s.repeat)} title="loop (r)">loop</button>
+    <section class="card">
+      <div class="card-hd">
+        <div class="card-title" title=${p && p.mpvAlive ? 'mpv active (3MiB cache)' : 'mpv idle (0 MB RAM)'}>
+          <span class=${'dot' + (playing ? ' live' : p && p.title ? ' acc' : '')}></span>
+          <strong>WaveDeck</strong>
+          <span class="sub">· ${playing ? 'playing' : p && p.title ? 'paused' : 'idle'}</span>
         </div>
-        <div class="ctl2">
-          <${Volume} v=${p ? p.vol : 70} muted=${!!(p && p.muted)} onSet=${(v) => call('wd.volume', { v })} onMute=${() => call('wd.mute')} />
-          <span class="sp"></span>
-          <button class=${'pill' + (p && p.speed !== 1 ? ' on' : '')} onClick=${() => call('wd.speed', {})} title="playback speed (click to cycle)">${p ? p.speed : 1}x</button>
-          <button class=${'pill' + (sleepLeft ? ' on' : '')} onClick=${cycleSleep} title="sleep timer — pauses & frees RAM when done">${sleepLeft ? `zz ${sleepLeft}m` : 'zz'}</button>
+        <div class="card-actions">
+          <span class="seg" role="radiogroup" aria-label="Display mode (d)">
+            ${[['eco', 'Eco'], ['video', 'Video'], ['ascii', 'ASCII'], ['dots', 'Dots']].map(([m, lbl]) => html`<button role="radio" aria-checked=${!!s && s.mode === m} class=${s && s.mode === m ? 'on' : ''} onClick=${() => call('wd.opt', { mode: m })} title=${lbl + ' mode (d)'}>${lbl}</button>`)}
+          </span>
+          <button class=${'icon-btn' + (help ? ' on' : '')} onClick=${() => setHelp(!help)} title="Shortcuts & info (?)" aria-pressed=${help}>${I.help}</button>
         </div>
       </div>
+
+      <div class="deck-body">
+        <${Screen} color=${s ? s.color : true} mode=${s ? s.mode : 'eco'} title=${p && p.title} playing=${playing} onToggleColor=${() => s && call('wd.opt', { color: !s.color })} />
+
+        <div class="np-head">
+          <div class="np-title" title=${p && p.title}>${p && p.title ? p.title : 'Nothing playing'}</div>
+          <div class="np-sub">
+            ${p && p.loading ? html`Loading stream…` : from ? html`<button class="lnk" onClick=${() => setOpenId(from.id)}>${from.name}</button> · ${s.qi + 1}/${s.qn}${p.channel ? ' · ' + p.channel : ''}` : 'Search below or pick a playlist'}
+          </div>
+        </div>
+
+        <div class="time-row">
+          <span class="num">${mmss(pos)}</span>
+          <${PillBar} value=${pos} max=${p ? p.dur : 0} accent=${true} label="Seek" onChange=${(t) => call('wd.seek', { t })} />
+          <span class="num">${mmss(p && p.dur)}</span>
+        </div>
+
+        <div class="transport">
+          <button class="icon-btn" onClick=${() => call('wd.prev')} disabled=${!s || !s.hasPrev} title="Previous (p)">${I.prev}</button>
+          <button class="play-btn" onClick=${() => call('wd.toggle')} title="Play / Pause (Space)">${playing ? I.pause : I.play}</button>
+          <button class="icon-btn" onClick=${() => call('wd.next')} disabled=${!s || !s.hasNext} title="Next (n)">${I.next}</button>
+          <span class="sp"></span>
+          <button class=${'icon-btn' + (s && s.shuffle ? ' on' : '')} onClick=${() => call('wd.opt', { shuffle: !s.shuffle })} aria-pressed=${!!(s && s.shuffle)} title="Shuffle (s)">${I.shuffle}</button>
+          <button class=${'icon-btn' + (s && s.repeat ? ' on' : '')} onClick=${() => call('wd.opt', { repeat: !s.repeat })} aria-pressed=${!!(s && s.repeat)} title="Loop (r)">${I.repeat}</button>
+          <button class=${'chip-btn' + (p && p.speed !== 1 ? ' on' : '')} onClick=${() => call('wd.speed', {})} title="Playback speed">${p ? p.speed : 1}x</button>
+          <button class=${'chip-btn' + (sleepLeft ? ' on' : '')} onClick=${cycleSleep} title="Sleep timer — pauses & frees RAM">${sleepLeft ? `${sleepLeft}m` : 'Sleep'}</button>
+        </div>
+
+        <div class="vol-row" onWheel=${(e) => { e.preventDefault(); call('wd.volume', { v: (p ? p.vol : 70) + (e.deltaY < 0 ? 5 : -5) }) }}>
+          <button class=${'icon-btn' + (p && p.muted ? ' on' : '')} onClick=${() => call('wd.mute')} title="Mute / Unmute (m)">${p && p.muted ? I.mute : I.vol}</button>
+          <div class="vol-bar"><${PillBar} value=${p && !p.muted ? p.vol : 0} max=${100} accent=${false} label="Volume" onChange=${(v) => call('wd.volume', { v })} /></div>
+          <span class="num">${p && p.muted ? 'Muted' : (p ? p.vol : 70) + '%'}</span>
+        </div>
+      </div>
+
+      ${help && html`<div class="panel-body" style="border-top:1px solid var(--line)">
+        <div class="keysgrid">
+          ${[['Space', 'Play / pause'], ['n / p', 'Next / previous'], ['← / →', 'Seek 10s'], ['+ / - / m', 'Volume & mute'], ['a / /', 'Search or paste URL'], ['f', 'Filter tracks'], ['d / c', 'Mode & colour'], ['s / r', 'Shuffle & loop']].map(([k, v]) => html`<kbd>${k}</kbd><span>${v}</span>`)}
+        </div>
+        <p><b>Eco mode</b> skips video decoding (0 MB ffmpeg). When paused for 5 min, <b>mpv</b> auto-sleeps to free RAM and resumes at the same second.</p>
+      </div>`}
     </section>
 
-    <form class=${'add' + (s && s.busy ? ' busy' : '')} onSubmit=${add}>
-      <span class="ps">${s && s.busy ? html`<span class="acc">${spin}</span>` : '>'}</span>
-      <input ref=${input} value=${url} onInput=${(e) => setUrl(e.currentTarget.value)} placeholder=${s && s.busy ? s.busy.what + '…' : 'search youtube, or paste a link / playlist'} spellcheck="false" aria-label="Search YouTube or paste a link" disabled=${!!(s && s.busy)} />
-      <button type="submit" title="search or add (enter)">⏎</button>
-    </form>
-    <div class=${'hint' + (note ? (note.bad ? ' bad' : ' good') : '')} role="status">${note ? (note.bad ? '! ' : '✓ ') + note.text : html`type keywords to search · playlists make a deck · videos go to <b>${target ? target.name : 'Singles'}</b>`}</div>
+    <section class="card">
+      <div class="search-body">
+        <div class="search-top">
+          <span class="seg" role="radiogroup" aria-label="Search type">
+            ${[['songs', 'Songs'], ['playlists', 'Playlists'], ['ytm', 'YT Music']].map(([k, lbl]) => html`<button role="radio" aria-checked=${searchKind === k} class=${searchKind === k ? 'on' : ''} onClick=${() => switchSearchKind(k)}>${lbl}</button>`)}
+          </span>
+          ${s && s.busy ? html`<span class="num">${s.busy.what}…</span>` : null}
+        </div>
+        <form class="search-box" onSubmit=${add}>
+          ${I.search}
+          <input ref=${input} value=${url} onInput=${(e) => setUrl(e.currentTarget.value)} placeholder=${searchKind === 'playlists' ? 'Search playlists or paste URL…' : searchKind === 'ytm' ? 'Search YouTube Music or paste URL…' : 'Search songs or paste YouTube URL…'} spellcheck="false" disabled=${!!(s && s.busy)} />
+          ${url && html`<button type="button" class="icon-btn" onClick=${() => setUrl('')}>${I.x}</button>`}
+        </form>
+        ${note && html`<div class=${'hint ' + (note.bad ? 'bad' : 'good')} role="status">${note.text}</div>`}
+      </div>
 
-    ${searchRes && html`<section class="box srchbox">
-      <span class="legend">search: <b>${searchRes.query}</b> <button class="lgbtn" onClick=${() => setSearchRes(null)} title="close (esc)">× close</button></span>
-      ${!searchRes.results.length ? html`<div class="empty">no results found</div>` : searchRes.results.map((t, i) => html`<div key=${t.id + i} class="row trk" onClick=${async () => { await call('wd.addTrack', { track: t, into: target && target.id, playNow: true }); setSearchRes(null) }} title=${t.title + (t.channel ? ' · ' + t.channel : '')}>
-        <span class="g">▶</span>
-        <span class="nm">${t.title}</span>
-        <span class="rt">${mmss(t.duration)}</span>
-        <span class="acts"><button onClick=${async (e) => { e.stopPropagation(); await call('wd.addTrack', { track: t, into: target && target.id, playNow: false }) }} title=${'add to ' + (target ? target.name : 'Singles')}>+</button></span>
-      </div>`)}
-    </section>`}
+      ${searchRes && html`<div style="border-top:1px solid var(--line)">
+        <div class="card-hd">
+          <div class="card-title"><strong>${searchRes.kind === 'playlists' ? 'Playlists' : searchRes.kind === 'ytm' ? 'YT Music' : 'Songs'}</strong><span class="sub">· “${searchRes.query}”</span></div>
+          <button class="icon-btn" onClick=${() => setSearchRes(null)} title="Close (Esc)">${I.x}</button>
+        </div>
+        <div class="rows">
+          ${!searchRes.results.length ? html`<div class="empty">No results found</div>` : searchRes.results.map((item, i) => item.kind === 'playlist' ? html`<div key=${item.id + i} class="row" onClick=${async () => { const r = await call('wd.importPlaylist', { url: item.url, playNow: true }); setSearchRes(null); if (r && r.tape) setOpenId(r.tape) }}>
+            <span class="ico">${I.list}</span>
+            <div class="main"><div class="nm">${item.title}</div><div class="meta">${item.channel || 'YouTube playlist'}${item.count ? ' · ' + item.count + ' tracks' : ''}</div></div>
+            <span class="acts"><button class="icon-btn" onClick=${async (e) => { e.stopPropagation(); const r = await call('wd.importPlaylist', { url: item.url, playNow: false }); if (r && r.tape) setOpenId(r.tape) }} title="Save playlist to Library">${I.plus}</button></span>
+            <span class="chev">›</span>
+          </div>` : html`<div key=${item.id + i} class="row" onClick=${async () => { await call('wd.addTrack', { track: item, into: target && target.id, playNow: true }); setSearchRes(null) }}>
+            <span class="ico">${I.music}</span>
+            <div class="main"><div class="nm">${item.title}</div>${item.channel && html`<div class="meta">${item.channel}</div>`}</div>
+            <span class="rt">${mmss(item.duration)}</span>
+            <span class="acts"><button class="icon-btn" onClick=${async (e) => { e.stopPropagation(); await call('wd.addTrack', { track: item, into: target && target.id, playNow: false }) }} title=${'Add to ' + (target ? target.name : 'Singles')}>${I.plus}</button></span>
+          </div>`)}
+        </div>
+      </div>`}
+    </section>
 
-    ${help && html`<section class="box helpbox"><span class="legend">keys</span>
-      <div class="keysgrid">${[['space', 'play / pause'], ['n  p', 'next / previous'], ['← →', 'seek 10s'], ['+  -', 'volume'], ['m', 'mute / unmute'], ['j  k', 'move'], ['enter', 'open / play'], ['h  esc', 'back to shelf'], ['a  /', 'search or paste link'], ['f', 'filter tracks'], ['d', 'eco / video / ascii / dots'], ['c', 'colour'], ['s  r', 'shuffle / loop']].map(([k, v]) => html`<span class="k">${k}</span><span>${v}</span>`)}</div>
-      <p><b>Eco mode</b> skips video decoding completely (0 MB ffmpeg). When paused for 5 min, <b>mpv</b> auto-sleeps to free RAM and resumes seamlessly when you press play.</p>
-    </section>`}
+    <section class="card">
+      <div class="card-hd">
+        ${!open ? html`
+          <div class="card-title"><strong>Library</strong><span class="sub">· ${tapes.length} ${tapes.length === 1 ? 'deck' : 'decks'}</span></div>
+          <div class="card-actions"><button class="chip-btn" onClick=${() => setNaming('new')}>+ New mix</button></div>
+        ` : html`
+          <div class="card-title"><button class="lnk" onClick=${() => setOpenId(null)}>‹ Library</button><span class="sub">/ ${open.name}</span></div>
+          <div class="card-actions">
+            ${open.kind === 'youtube' && html`<button class="icon-btn" onClick=${() => call('wd.sync', { id: open.id })} title="Sync from YouTube">${I.sync}</button>`}
+            <button class="chip-btn pri" onClick=${() => call('wd.play', { id: open.id, shuffle: false })} disabled=${!open.count}>Play</button>
+          </div>
+        `}
+      </div>
 
-    <section class="box list">
-      ${!open ? html`<span class="legend">shelf <b>${tapes.length}</b> <button class="lgbtn" onClick=${() => setNaming('new')} title="make your own mix">+ new mix</button></span>`
-        : html`<span class="legend"><button class="lgbtn" onClick=${() => setOpenId(null)} title="back (h)">‹ shelf</button> <span class="sep">/</span> <b>${open.name}</b></span>`}
+      ${naming && html`<form class="namer" onSubmit=${submitName}>
+        <input ref=${nameInput} defaultValue=${naming === 'new' ? '' : (open && open.name) || ''} placeholder=${naming === 'new' ? 'Mix name…' : 'Rename deck…'} onBlur=${() => setTimeout(() => setNaming(null), 150)} />
+        <button type="submit" class="chip-btn pri">Save</button>
+      </form>`}
 
-      ${naming && html`<form class="namer" onSubmit=${submitName}><span class="acc">${naming === 'new' ? 'name:' : 'rename:'}</span><input ref=${nameInput} defaultValue=${naming === 'new' ? '' : (open && open.name) || ''} placeholder=${naming === 'new' ? 'late night coding' : ''} onBlur=${() => setTimeout(() => setNaming(null), 150)} /><button type="submit">ok</button></form>`}
-
-      ${!open && fresh && html`<div class="guide">
-        <p><span class="acc">1</span> type a song name to search YouTube, or paste a playlist link</p>
-        <p><span class="acc">2</span> press enter — playlists become a deck, tracks go into <b>Singles</b></p>
-        <p><span class="acc">3</span> use <b>eco</b> for minimal RAM, or switch to <b>video / ascii / dots</b></p>
+      ${!open && html`<div class="rows">
+        ${tapes.map((t, i) => html`<div key=${t.id} class=${'row' + (i === sel ? ' sel' : '') + (s && s.from === t.id ? ' cur' : '')} onClick=${() => setOpenId(t.id)} onMouseEnter=${() => setSel(i)}>
+          <span class="ico">${s && s.from === t.id && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : t.kind === 'youtube' ? I.list : I.disc}</span>
+          <div class="main">
+            <div class="nm">${t.name}</div>
+            <div class="meta">${t.count} tracks${t.duration ? ' · ' + long(t.duration) : ''}${t.syncedAt ? ' · synced ' + ago(t.syncedAt) + ' ago' : ''}</div>
+          </div>
+          <span class="acts"><button class="icon-btn" onClick=${(e) => { e.stopPropagation(); call('wd.play', { id: t.id }) }} title="Play deck">${I.play}</button></span>
+          <span class="chev">›</span>
+        </div>`)}
       </div>`}
 
-      ${!open && tapes.map((t, i) => html`<div key=${t.id} class=${'row tp' + (i === sel ? ' sel' : '') + (s.from === t.id ? ' cur' : '')} onClick=${() => setOpenId(t.id)} onMouseEnter=${() => setSel(i)} title=${t.kind === 'youtube' ? 'YouTube playlist' + (t.syncedAt ? ', synced ' + ago(t.syncedAt) + ' ago' : '') : 'your mix'}>
-          <span class="g">${s.from === t.id && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : t.kind === 'youtube' ? '▣' : '◇'}</span>
-          <span class="nm">${t.name}</span>
-          <span class="rt">${t.count} trk${t.duration ? ' · ' + long(t.duration) : ''}</span>
-          <span class="acts"><button onClick=${(e) => { e.stopPropagation(); call('wd.play', { id: t.id }) }} title="play this deck">▶</button></span>
-        </div>`)}
-
-      ${open && html`<div class="tapebar">
-          <button onClick=${() => call('wd.play', { id: open.id, shuffle: false })} disabled=${!open.count}>▶ play</button>
-          <button onClick=${() => call('wd.play', { id: open.id, shuffle: true })} disabled=${!open.count}>⤮ shuffle</button>
-          ${open.kind === 'youtube' && html`<button onClick=${() => call('wd.sync', { id: open.id })} title=${'sync from YouTube' + (open.syncedAt ? ', last synced ' + ago(open.syncedAt) + ' ago' : '')}>⟳ sync</button>`}
-          ${open.id !== 'singles' && html`<button onClick=${() => setNaming(open.id)}>✎ rename</button>`}
-          ${open.id !== 'singles' && (confirmDel ? html`<button class="danger" onClick=${async () => { setConfirmDel(false); const id = open.id; setOpenId(null); await call('wd.delete', { id }) }}>really delete?</button>` : html`<button onClick=${() => setConfirmDel(true)}>× delete</button>`)}
+      ${open && html`
+        <div class="subbar">
+          <button class="chip-btn" onClick=${() => call('wd.play', { id: open.id, shuffle: true })} disabled=${!open.count}>Shuffle</button>
+          ${open.id !== 'singles' && html`<button class="chip-btn" onClick=${() => setNaming(open.id)}>Rename</button>`}
+          ${open.id !== 'singles' && (confirmDel ? html`<button class="chip-btn danger" onClick=${async () => { setConfirmDel(false); const id = open.id; setOpenId(null); await call('wd.delete', { id }) }}>Confirm delete</button>` : html`<button class="chip-btn" onClick=${() => setConfirmDel(true)}>Delete</button>`)}
         </div>
-        <div class="tmeta">${open.kind === 'youtube' ? 'youtube playlist' : 'your mix'} · ${open.count} tracks${open.duration ? ' · ' + long(open.duration) : ''}${fq ? ` · showing ${visibleTracks.length}` : ''}</div>
-        ${allTracks.length > 5 && html`<div class="filterbar"><span class="dimtxt">f:</span><input ref=${filterInput} value=${filter} onInput=${(e) => { setFilter(e.currentTarget.value); setSel(0) }} placeholder="filter tracks…" spellcheck="false" />${filter && html`<button onClick=${() => setFilter('')}>×</button>`}</div>`}
-        ${!detail ? html`<div class="empty"><span class="acc">${spin}</span> reading…</div>` : !visibleTracks.length ? html`<div class="empty">${fq ? 'no matching tracks' : 'empty. Search above or paste a video link'}</div>` : ''}
-        ${visibleTracks.map(({ t, idx }, j) => {
-          const here = s.from === open.id && cur && cur.id === t.id
-          return html`<div key=${t.id + idx}>
-            <div class=${'row trk' + (j === sel ? ' sel' : '') + (here ? ' cur' : '')} onClick=${() => call('wd.play', { id: open.id, index: idx })} onMouseEnter=${() => setSel(j)} title=${t.title}>
-              <span class="g">${here && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : String(idx + 1).padStart(2, '0')}</span>
-              <span class="nm">${t.title}</span>
-              <span class="rt">${mmss(t.duration)}</span>
-              <span class="acts">
-                ${mixes.some((m) => m.id !== open.id) && html`<button onClick=${(e) => { e.stopPropagation(); setCopyFor(copyFor === t.id ? null : t.id) }} title="add to one of your mixes">+</button>`}
-                ${open.kind === 'mix' && html`<button onClick=${(e) => { e.stopPropagation(); call('wd.removeTrack', { id: open.id, trackId: t.id }) }} title="remove from this mix">×</button>`}
-              </span>
+        ${allTracks.length > 5 && html`<div class="filterbar">
+          ${I.search}
+          <input ref=${filterInput} value=${filter} onInput=${(e) => { setFilter(e.currentTarget.value); setSel(0) }} placeholder="Filter tracks (f)…" spellcheck="false" />
+          ${filter && html`<button class="icon-btn" onClick=${() => setFilter('')}>${I.x}</button>`}
+        </div>`}
+        <div class="rows">
+          ${!detail ? html`<div class="empty">Loading tracks…</div>` : !visibleTracks.length ? html`<div class="empty">${fq ? 'No matching tracks' : 'Empty deck — search above or paste a link'}</div>` : visibleTracks.map(({ t, idx }, j) => {
+            const here = s && s.from === open.id && cur && cur.id === t.id
+            return html`<div key=${t.id + idx}>
+              <div class=${'row' + (j === sel ? ' sel' : '') + (here ? ' cur' : '')} onClick=${() => call('wd.play', { id: open.id, index: idx })} onMouseEnter=${() => setSel(j)}>
+                <span class="ico">${here && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : String(idx + 1).padStart(2, '0')}</span>
+                <div class="main"><div class="nm">${t.title}</div>${t.channel && html`<div class="meta">${t.channel}</div>`}</div>
+                <span class="rt">${mmss(t.duration)}</span>
+                <span class="acts">
+                  ${mixes.some((m) => m.id !== open.id) && html`<button class="icon-btn" onClick=${(e) => { e.stopPropagation(); setCopyFor(copyFor === t.id ? null : t.id) }} title="Add to mix">${I.plus}</button>`}
+                  ${open.kind === 'mix' && html`<button class="icon-btn" onClick=${(e) => { e.stopPropagation(); call('wd.removeTrack', { id: open.id, trackId: t.id }) }} title="Remove">${I.x}</button>`}
+                </span>
+              </div>
+              ${copyFor === t.id && html`<div class="copyto">Add to: ${mixes.filter((m) => m.id !== open.id).map((m) => html`<button class="chip-btn" onClick=${() => { setCopyFor(null); call('wd.copy', { id: open.id, trackId: t.id, to: m.id }) }}>${m.name}</button>`)}</div>`}
+            </div>`
+          })}
+        </div>
+      `}
+
+      <div class="foot-row" onClick=${() => setAuthOpen(!authOpen)} role="button" tabindex="0">
+        <span style="display:inline-flex;align-items:center;gap:7px">${I.user} YouTube Music Account</span>
+        <span class="sub"><span class=${'dot' + (s && s.auth ? ' live' : '')}></span>${s && s.auth ? s.auth.label : 'Sign in'} ›</span>
+      </div>
+
+      ${authOpen && html`<div class="panel-body" style="border-top:1px solid var(--line)">
+        ${s && s.auth ? html`
+          <p>Signed in via <b>${s.auth.label}</b>. Private playlists & YouTube Music library are unlocked.</p>
+          <div class="btn-row">
+            <button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${() => syncLib('lm')}>Liked Music</button>
+            <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('ll')}>Liked Videos</button>
+            <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('wl')}>Watch Later</button>
+            <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('history')}>History</button>
+            <button class="chip-btn danger" disabled=${!!(s && s.busy)} onClick=${() => call('wd.authDisconnect')}>Sign out</button>
+          </div>
+        ` : html`
+          <div class="btn-row">
+            <span class="seg">
+              ${[['text', 'cookies.txt'], ['browser', 'Browser'], ['file', 'File path']].map(([k, lbl]) => html`<button class=${authTab === k ? 'on' : ''} onClick=${() => setAuthTab(k)}>${lbl}</button>`)}
+            </span>
+          </div>
+          ${authTab === 'text' && html`<form onSubmit=${connectAuth} class="panel-body" style="padding:0">
+            <p>Export Netscape <b>cookies.txt</b> from <b>music.youtube.com</b> (e.g. via "Get cookies.txt LOCALLY") and paste below. Stored encrypted in your OS keyring.</p>
+            <textarea rows="4" value=${authCookies} onInput=${(e) => setAuthCookies(e.currentTarget.value)} placeholder="# Netscape HTTP Cookie File…" spellcheck="false"></textarea>
+            <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy) || !authCookies.trim()}>Connect & verify</button></div>
+          </form>`}
+          ${authTab === 'browser' && html`<form onSubmit=${connectAuth} class="panel-body" style="padding:0">
+            <p>Use a signed-in browser session. On Windows, Chrome/Edge lock open profiles — <b>Firefox</b> or <b>cookies.txt</b> always work.</p>
+            <div class="btn-row">
+              ${['firefox', 'chrome', 'edge', 'brave', 'vivaldi', 'opera'].map((b) => html`<button type="button" class=${'chip-btn' + (authBrowser === b ? ' on' : '')} onClick=${() => setAuthBrowser(b)}>${b}</button>`)}
             </div>
-            ${copyFor === t.id && html`<div class="copyto">add to: ${mixes.filter((m) => m.id !== open.id).map((m) => html`<button onClick=${() => { setCopyFor(null); call('wd.copy', { id: open.id, trackId: t.id, to: m.id }) }}>${m.name}</button>`)}</div>`}
-          </div>`
-        })}`}
+            <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy)}>Connect ${authBrowser}</button></div>
+          </form>`}
+          ${authTab === 'file' && html`<form onSubmit=${connectAuth} class="panel-body" style="padding:0">
+            <p>Path to a local Netscape <b>cookies.txt</b> exported from <b>music.youtube.com</b>.</p>
+            <input type="text" value=${authFile} onInput=${(e) => setAuthFile(e.currentTarget.value)} placeholder="C:\\Users\\…\\cookies.txt" spellcheck="false" />
+            <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy) || !authFile.trim()}>Connect & verify</button></div>
+          </form>`}
+        `}
+      </div>`}
     </section>
 
-    ${fleet && html`<section class=${'box fleet' + (nCall ? ' hot' : '')}>
-      <span class="legend">elsewhere ${nCall ? html`<b class="acc">· ${nCall} need${nCall === 1 ? 's' : ''} you</b>` : html`<span class="dimtxt">· agents in other workspaces</span>`}</span>
-      ${[...(fleet.calling || []), ...(fleet.working || [])].map((a) => html`<div class=${'row ag ' + (a.state === 'working' ? 'w' : 'c')} key=${a.key} onClick=${() => call('wd.focus', a)} title=${(a.title ? a.title + '\n' : '') + 'click to jump there'}>
-        <span class="g">${a.state === 'working' ? '●' : '▲'}</span><span class="who">${a.agent}</span><span class="nm">${a.where}</span><span class="rt">${a.state === 'working' ? ago(a.since) : 'waiting ' + mmss((Date.now() - a.since) / 1000)}</span>
-      </div>`)}
-      ${(fleet.finished || []).slice(0, 3).map((a) => html`<div class="row ag d" key=${a.key} onClick=${() => call('wd.focus', a)} title=${(a.title ? a.title + '\n' : '') + 'finished. Click to jump there'}>
-        <span class="g">✓</span><span class="who">${a.agent}</span><span class="nm">${a.where}</span><span class="rt">${ago(a.since)} ago</span></div>`)}
-      ${!(fleet.calling || []).length && !(fleet.working || []).length && !(fleet.finished || []).length && html`<div class="empty">all quiet. Nothing is running or waiting on you</div>`}
+    ${fleet && html`<section class=${'card' + (nCall ? ' warn' : '')}>
+      <div class="card-hd">
+        <div class="card-title"><strong>Elsewhere</strong><span class="sub">· ${nCall ? `${nCall} waiting` : nWork ? `${nWork} working` : 'all quiet'}</span></div>
+      </div>
+      <div class="rows">
+        ${[...(fleet.calling || []), ...(fleet.working || []), ...(fleet.finished || []).slice(0, 3)].map((a) => html`<div class="row" key=${a.key} onClick=${() => call('wd.focus', a)} title=${a.title || 'Jump to workspace'}>
+          <span class="ico"><span class=${'dot' + (a.state === 'working' ? ' live' : a.state === 'done' ? '' : ' acc')}></span></span>
+          <div class="main"><div class="nm">${a.agent}</div><div class="meta">${a.where}</div></div>
+          <span class="rt">${a.state === 'working' ? ago(a.since) : a.state === 'done' ? ago(a.since) + ' ago' : 'wait ' + mmss((Date.now() - a.since) / 1000)}</span>
+          <span class="chev">›</span>
+        </div>`)}
+        ${!(fleet.calling || []).length && !(fleet.working || []).length && !(fleet.finished || []).length && html`<div class="empty">No active agents in other workspaces</div>`}
+      </div>
     </section>`}
   </div>`
 }

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "wavedeck",
   "name": "WaveDeck",
-  "version": "1.1.0",
-  "description": "Low-RAM YouTube audio & visual deck in your Orca sidebar. Search YouTube directly, play playlists in zero-video Eco mode or live video/ASCII/braille, with speed control, mute, sleep timer, and workspace agent monitoring.",
+  "version": "1.2.0",
+  "description": "Low-RAM YouTube & YouTube Music audio/visual deck in your Orca sidebar. Search songs & playlists, sign in to YouTube Music (Liked Music, private playlists), status bar mini-player, zero-video Eco mode, speed, mute, and sleep timer.",
   "author": {
     "name": "PerfectDraft",
     "url": "https://github.com/PerfectDraft"
@@ -80,61 +80,12 @@
     ],
     "statusBarItems": [
       {
-        "id": "wavedeck-prev",
-        "text": "⏮",
-        "tooltip": "Previous track",
-        "alignment": "left",
-        "command": "wavedeck.prev"
-      },
-      {
         "id": "wavedeck",
-        "text": "wavedeck",
+        "text": "WaveDeck",
         "icon": "play",
         "tooltip": "WaveDeck — click to play or pause",
         "alignment": "left",
         "command": "wavedeck.toggle"
-      },
-      {
-        "id": "wavedeck-next",
-        "text": "⏭",
-        "tooltip": "Next track",
-        "alignment": "left",
-        "command": "wavedeck.next"
-      },
-      {
-        "id": "wavedeck-deck",
-        "text": "▣",
-        "tooltip": "Switch playlist / random track",
-        "alignment": "left",
-        "command": "wavedeck.cycleDeck"
-      },
-      {
-        "id": "wavedeck-voldown",
-        "text": "−",
-        "tooltip": "Volume down (-10%)",
-        "alignment": "left",
-        "command": "wavedeck.volDown"
-      },
-      {
-        "id": "wavedeck-vol",
-        "text": "70%",
-        "tooltip": "Mute / unmute",
-        "alignment": "left",
-        "command": "wavedeck.mute"
-      },
-      {
-        "id": "wavedeck-volup",
-        "text": "+",
-        "tooltip": "Volume up (+10%)",
-        "alignment": "left",
-        "command": "wavedeck.volUp"
-      },
-      {
-        "id": "wavedeck-open",
-        "text": "☰",
-        "tooltip": "Toggle sidebar to pick a song or search",
-        "alignment": "left",
-        "command": "wavedeck.openPanel"
       }
     ],
     "events": [
@@ -149,6 +100,9 @@
   "capabilities": [
     {
       "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
     },
     {
       "kind": "workspace:read"
