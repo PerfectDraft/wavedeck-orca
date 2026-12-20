@@ -14,6 +14,7 @@ Based on [ICEQ-JO/tape-orca](https://github.com/ICEQ-JO/tape-orca) (MIT), rebuil
   - Reduced `ffmpeg` decode resolution (`160×90 @ 12fps`, max 36 buffered frames ≈ 1.5 MB) and bounded URL cache.
 - **Built-in YouTube Search**: type any song name or artist directly in the input bar (`a` or `/`) to get top 5 results inline without opening a browser.
 - **Playback Controls**:
+  - **Status Bar Mini-Player**: control playback directly from Orca's bottom bar (`⏮` prev, `▶/‖` title, `⏭` next with upcoming-track tooltip, `▣` switch playlist / random track, `−` / `70%` mute / `+` volume controls, and `☰` sidebar picker toggle)
   - Playback speed cycling (`0.75x`, `1x`, `1.25x`, `1.5x`, `2x`)
   - Mute toggle (`m`) preserving your saved volume
   - Sleep timer (`zz`: `15m`, `30m`, `45m`, `60m`) that pauses and shuts down `mpv` when finished

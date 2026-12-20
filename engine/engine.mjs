@@ -151,12 +151,20 @@ export function createEngine({ post, store, log = console }) {
     id: t.id, name: t.name, kind: t.kind, url: t.url || null, count: t.tracks.length,
     duration: t.tracks.reduce((a, x) => a + (x.duration || 0), 0), syncedAt: t.syncedAt || null,
   })
-  const snapshot = () => ({
-    tapes: S.tapes.map(tapeInfo), from: S.from, qi: S.qi, qn: S.queue.length, current: S.queue[S.qi] || null,
-    hasNext: S.qi >= 0 && (S.qi + 1 < S.queue.length || S.repeat), hasPrev: S.qi >= 0,
-    shuffle: S.shuffle, repeat: S.repeat, player: S.player, color: S.view.color, mode: S.view.mode,
-    sleepUntil: S.sleepUntil, busy: S.busy, missing: S.missing, install: installHint(S.missing),
-  })
+  const snapshot = () => {
+    const prevTrack = S.qi > 0 ? S.queue[S.qi - 1] : null
+    const nextTrack = S.qi >= 0 ? (S.queue[S.qi + 1] || (S.repeat ? S.queue[0] : null)) : null
+    const activeDeck = S.from ? S.tapes.find((t) => t.id === S.from) : null
+    return {
+      tapes: S.tapes.map(tapeInfo), from: S.from, qi: S.qi, qn: S.queue.length, current: S.queue[S.qi] || null,
+      prevTitle: prevTrack ? prevTrack.title : null,
+      nextTitle: nextTrack ? nextTrack.title : null,
+      deckName: activeDeck ? activeDeck.name : null,
+      hasNext: S.qi >= 0 && (S.qi + 1 < S.queue.length || S.repeat), hasPrev: S.qi >= 0,
+      shuffle: S.shuffle, repeat: S.repeat, player: S.player, color: S.view.color, mode: S.view.mode,
+      sleepUntil: S.sleepUntil, busy: S.busy, missing: S.missing, install: installHint(S.missing),
+    }
+  }
   const tape = (id) => { const t = S.tapes.find((x) => x.id === id); if (!t) throw new Error('that deck no longer exists'); return t }
 
   // ---------------------------------------------------------------- mpv (low-RAM + auto-idle)
@@ -490,6 +498,27 @@ export function createEngine({ post, store, log = console }) {
     save(); pub(); return {}
   }
 
+  async function volStep({ delta }) {
+    return volume({ v: S.player.vol + (Number(delta) || 0) })
+  }
+
+  async function cycleDeck() {
+    const nonEmpty = S.tapes.filter((t) => t.tracks.length > 0)
+    if (!nonEmpty.length) return { message: 'no tracks yet — open WaveDeck to search or paste a link' }
+    if (nonEmpty.length === 1) {
+      const only = nonEmpty[0]
+      if (S.from === only.id && only.tracks.length > 1) {
+        let idx = Math.floor(Math.random() * only.tracks.length)
+        if (S.queue[S.qi] && only.tracks[idx].url === S.queue[S.qi].url) idx = (idx + 1) % only.tracks.length
+        return play({ id: only.id, index: idx, shuffle: false })
+      }
+      return play({ id: only.id })
+    }
+    const curIdx = nonEmpty.findIndex((t) => t.id === S.from)
+    const nextDeck = nonEmpty[(curIdx + 1) % nonEmpty.length]
+    return play({ id: nextDeck.id })
+  }
+
   async function mute() {
     S.player.muted = !S.player.muted
     if (mpv) await cmd(['set_property', 'mute', S.player.muted]).catch(() => {})
@@ -682,7 +711,8 @@ export function createEngine({ post, store, log = console }) {
     'wd.play': play, 'wd.toggle': toggle, 'wd.next': () => next(false), 'wd.prev': prev,
     'wd.jump': ({ index }) => load(index).then(() => ({})),
     'wd.recheck': checkTools,
-    'wd.seek': seek, 'wd.volume': volume, 'wd.mute': mute, 'wd.speed': speed, 'wd.sleep': sleep,
+    'wd.seek': seek, 'wd.volume': volume, 'wd.volStep': volStep, 'wd.cycleDeck': cycleDeck,
+    'wd.mute': mute, 'wd.speed': speed, 'wd.sleep': sleep,
     'wd.opt': opt, 'wd.stop': stop, 'wd.view': view,
   }
   return { handlers, dispose, state: S, ready }

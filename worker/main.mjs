@@ -87,37 +87,111 @@ export default async function activate(orca) {
     return false
   })
 
-  // ---------------------------------------------------------------- status bar + commands
-  let last = null, statusSig = ''
+  // ---------------------------------------------------------------- status bar mini-player + commands
+  let last = null
+  const sbSig = new Map()
+  const clip = (s, max) => (s && s.length > max ? s.slice(0, max - 1) + '…' : s || '')
+  function setBar(id, patch) {
+    const sig = JSON.stringify(patch)
+    if (sbSig.get(id) === sig) return
+    sbSig.set(id, sig)
+    call('statusBar.update', { id, ...patch }).catch(() => {})
+  }
+
   function status(st) {
     if (st) last = st
     const p = last && last.player
+    const tapes = (last && last.tapes) || []
+    const nonEmpty = tapes.filter((t) => t.count > 0)
+    const active = !!(p && p.title)
     const n = fleet.calling.length
-    const song = p && p.title
-      ? (p.paused ? '‖ ' : p.muted ? '✕ ' : '♪ ') + (p.title.length > 34 ? p.title.slice(0, 33) + '…' : p.title)
+    const vol = p ? p.vol : 70
+    const muted = !!(p && p.muted)
+
+    const song = active
+      ? (p.paused ? '‖ ' : muted ? '✕ ' : '♪ ') + clip(p.title, 26)
       : 'wavedeck'
     const text = (n ? `▲${n} · ` : '') + song
+    const meta = active
+      ? [last.deckName, last.qn ? `${last.qi + 1}/${last.qn}` : null, p.speed && p.speed !== 1 ? `${p.speed}x` : null].filter(Boolean).join(' · ')
+      : ''
     const tooltip = (n ? fleet.calling.map((a) => `${a.agent} needs you in ${a.where}`).join('\n') + '\n\n' : '')
-      + (p && p.title ? p.title + (p.paused ? ' (paused)' : '') + '\nClick to play or pause' : 'WaveDeck — click to play')
-    const sig = text + tooltip + n
-    if (sig === statusSig) return
-    statusSig = sig
-    call('statusBar.update', {
-      id: 'wavedeck',
+      + (active
+        ? `${p.title}${p.paused ? ' (paused)' : ''}${meta ? '\n' + meta : ''}\nClick to play or pause`
+        : 'WaveDeck — click to play')
+
+    setBar('wavedeck', {
+      visible: true,
       text,
-      tooltip,
-      tone: n ? 'warning' : p && p.title && !p.paused ? 'accent' : 'neutral',
-      icon: n ? 'bell' : p && !p.paused && p.title ? 'play' : 'pause',
-    }).catch(() => {})
+      tooltip: clip(tooltip, 250),
+      tone: n ? 'warning' : active && !p.paused ? 'accent' : 'neutral',
+      icon: n ? 'bell' : active && !p.paused ? 'play' : 'pause',
+    })
+
+    setBar('wavedeck-prev', {
+      visible: active,
+      text: '⏮',
+      tone: 'neutral',
+      tooltip: clip(last && last.prevTitle ? `Previous: ${last.prevTitle}` : 'Previous track / restart', 250),
+    })
+
+    setBar('wavedeck-next', {
+      visible: active,
+      text: '⏭',
+      tone: 'neutral',
+      tooltip: clip(last && last.nextTitle ? `Next: ${last.nextTitle}` : 'Next track', 250),
+    })
+
+    const deckLabel = last && last.deckName ? last.deckName : (nonEmpty[0] ? nonEmpty[0].name : '')
+    const deckAction = nonEmpty.length > 1 ? 'Click to switch playlist' : 'Click to pick another random track'
+    const deckList = nonEmpty.length ? '\nDecks: ' + nonEmpty.map((t) => `${t.name} (${t.count})`).join(', ') : ''
+    setBar('wavedeck-deck', {
+      visible: nonEmpty.length > 0,
+      text: deckLabel ? `▣ ${clip(deckLabel, 12)}` : '▣',
+      tone: 'neutral',
+      tooltip: clip(`${deckAction}${deckList}`, 250),
+    })
+
+    setBar('wavedeck-voldown', {
+      visible: active,
+      text: '−',
+      tone: 'neutral',
+      tooltip: `Volume down (${vol}% → ${Math.max(0, vol - 10)}%)`,
+    })
+
+    setBar('wavedeck-vol', {
+      visible: active,
+      text: muted ? '✕' : `${vol}%`,
+      tone: muted ? 'warning' : 'neutral',
+      tooltip: muted ? `Muted (${vol}%) — click to unmute` : `Volume ${vol}% — click to mute`,
+    })
+
+    setBar('wavedeck-volup', {
+      visible: active,
+      text: '+',
+      tone: 'neutral',
+      tooltip: `Volume up (${vol}% → ${Math.min(130, vol + 10)}%)`,
+    })
+
+    setBar('wavedeck-open', {
+      visible: true,
+      text: '☰',
+      tone: 'neutral',
+      tooltip: 'Toggle right sidebar to pick tracks or search YouTube',
+    })
   }
 
   orca.commands.register('wavedeck.toggle', () => engine.handlers['wd.toggle']())
   orca.commands.register('wavedeck.next', () => engine.handlers['wd.next']())
   orca.commands.register('wavedeck.prev', () => engine.handlers['wd.prev']())
   orca.commands.register('wavedeck.mute', () => engine.handlers['wd.mute']())
+  orca.commands.register('wavedeck.volDown', () => engine.handlers['wd.volStep']({ delta: -10 }))
+  orca.commands.register('wavedeck.volUp', () => engine.handlers['wd.volStep']({ delta: 10 }))
+  orca.commands.register('wavedeck.cycleDeck', () => engine.handlers['wd.cycleDeck']())
+  orca.commands.register('wavedeck.openPanel', () => call('commands.run', { action: 'sidebar.right.toggle' }).catch(() => {}))
   orca.commands.register('wavedeck.stop', () => engine.handlers['wd.stop']())
 
   await engine.ready
-  status({ player: { title: null, paused: true } })
+  status(await engine.handlers['wd.state']())
   log.info('wavedeck ready')
 }
