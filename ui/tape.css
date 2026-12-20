@@ -100,11 +100,29 @@ button:disabled { opacity: .35; cursor: default; }
   background: var(--screen); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
 }
 .screen canvas { display: block; }
+.cover-box {
+  position: relative; width: 100%; aspect-ratio: 16 / 9;
+  background: var(--screen); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.cover-bg {
+  position: absolute; inset: -14px; width: calc(100% + 28px); height: calc(100% + 28px);
+  object-fit: cover; filter: blur(18px) brightness(.45) saturate(1.2); transform: scale(1.06);
+  pointer-events: none;
+}
+.cover-img {
+  position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.cover-empty {
+  position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  color: var(--dim); font-size: 11.5px;
+}
+.cover-empty svg { width: 22px; height: 22px; opacity: .55; }
 .screen-overlay {
-  position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
+  position: absolute; top: 6px; right: 6px; z-index: 2; display: flex; gap: 4px;
   opacity: 0; transition: opacity .15s;
 }
-.screen:hover .screen-overlay { opacity: 1; }
+.screen:hover .screen-overlay, .cover-box:hover .screen-overlay { opacity: 1; }
 .screen-pill {
   padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 500;
   background: rgb(18 18 16 / .78); color: var(--fg); border: 1px solid rgb(255 255 255 / .12);
@@ -166,6 +184,23 @@ button:disabled { opacity: .35; cursor: default; }
 
 /* List rows matching Orca Usage popover */
 .rows { display: flex; flex-direction: column; }
+.track-scroll {
+  max-height: 440px; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
+}
+.track-scroll::-webkit-scrollbar { width: 6px; }
+.track-scroll::-webkit-scrollbar-track { background: transparent; }
+.track-scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 16%, transparent); border-radius: 99px; }
+.track-scroll::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 28%, transparent); }
+.oauth-scroll { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; }
+.panel-body input[type="password"] {
+  width: 100%; font: 11px/1.45 var(--mono); color: var(--fg); background: var(--screen);
+  border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; outline: 0;
+}
+.panel-body input[type="password"]:focus { border-color: var(--acc); }
+.field-lbl { font-size: 11px; color: var(--dim); margin-bottom: -4px; }
+.steps-list { margin: 0; padding-left: 16px; font-size: 11px; color: var(--dim); line-height: 1.55; }
+.steps-list b { color: var(--fg); font-weight: 500; }
 .row {
   display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
   padding: 7px 12px; cursor: pointer; transition: background .1s;

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "wavedeck",
   "name": "WaveDeck",
-  "version": "1.2.0",
-  "description": "Low-RAM YouTube & YouTube Music audio/visual deck in your Orca sidebar. Search songs & playlists, sign in to YouTube Music (Liked Music, private playlists), status bar mini-player, zero-video Eco mode, speed, mute, and sleep timer.",
+  "version": "1.3.0",
+  "description": "Low-RAM YouTube & YouTube Music player in your Orca sidebar. Cover thumbnail preview, Eco mode, live video, song & playlist search, Google OAuth 2.0 YouTube Music library sync, speed, mute, and sleep timer.",
   "author": {
     "name": "PerfectDraft",
     "url": "https://github.com/PerfectDraft"
@@ -87,14 +87,6 @@
         "alignment": "left",
         "command": "wavedeck.toggle"
       }
-    ],
-    "events": [
-      {
-        "on": "agent.status.changed"
-      },
-      {
-        "on": "workspace.changed"
-      }
     ]
   },
   "capabilities": [
@@ -103,12 +95,6 @@
     },
     {
       "kind": "secrets:own"
-    },
-    {
-      "kind": "workspace:read"
-    },
-    {
-      "kind": "agent:read"
     },
     {
       "kind": "workspace:write"

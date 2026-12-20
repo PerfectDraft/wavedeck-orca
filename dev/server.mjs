@@ -18,18 +18,7 @@ const store = {
   set: async (k, v) => { let d = {}; try { d = JSON.parse(fs.readFileSync(STORE, 'utf8')) } catch (e) {} d[k] = v; fs.writeFileSync(STORE, JSON.stringify(d, null, 1)) },
 }
 const engine = createEngine({ post, store, log: console })
-
-// a pretend fleet so the "elsewhere" strip has something to show outside Orca
-const t0 = Date.now()
-const fleet = () => ({
-  calling: [{ key: 'a1', agent: 'claude', state: 'blocked', since: t0 - 161e3, where: 'shop-api / fix-checkout', title: 'Approve: rm -rf build/' }],
-  working: [
-    { key: 'a2', agent: 'codex', state: 'working', since: t0 - 14 * 60e3, where: 'docs-site / main', title: 'Write migration tests' },
-    { key: 'a3', agent: 'gemini', state: 'working', since: t0 - 3 * 60e3, where: 'infra / feat/rate-limit', title: 'Summarise PR #412' },
-  ],
-  finished: [{ key: 'a4', agent: 'opencode', state: 'done', since: Date.now() - 9 * 60e3, where: 'shop-api / audit', title: 'Fix flaky CI' }],
-})
-const handlers = { ...engine.handlers, 'wd.fleet': async () => fleet(), 'wd.focus': async () => true }
+const handlers = { ...engine.handlers }
 
 const TYPES = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' }
 http.createServer(async (req, res) => {
