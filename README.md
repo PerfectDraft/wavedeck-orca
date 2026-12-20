@@ -15,6 +15,7 @@ Derived from [ICEQ-JO/tape-orca](https://github.com/ICEQ-JO/tape-orca) (MIT), re
   - Auto-idle `mpv` shutdown after 5 min paused (frees ~60–80 MB RAM and resumes seamlessly).
   - Reduced `mpv` demuxer cache (`3MiB / 512KiB`) and disabled subtitles (`--no-sub`).
 - **Built-in Search (`Songs | Playlists | YT Music`)**: search tracks, import full playlists, or query YouTube Music directly inside the panel.
+- **Spotify Link Support (No Spotify App or Premium Required)**: paste any public `open.spotify.com` **track**, **album**, **playlist**, **artist**, or `spotify.link` URL — WaveDeck imports the full tracklist & official cover art in <1s and lazily resolves each track to duration-matched YouTube audio for `mpv` playback (with background pre-resolution of the next track).
 - **YouTube Music Account Sign-In**:
   - **Browser cookie snapshot** & **encrypted `cookies.txt`**: filters strictly to YouTube/Google domains (~2–5 KB) and stores encrypted in your OS keyring, unlocking **Liked Music (`LM`)**, **Liked Videos (`LL`)**, **Watch Later (`WL`)**, **Listening History**, and private playlists without Chrome locking playback.
 - **Playback Controls**: speed (`0.75x`–`2x`), mute (`m`), sleep timer (`15m`–`60m`), shuffle, loop, and live track filter (`f`).

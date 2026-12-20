@@ -511,7 +511,7 @@ function App() {
         </div>
         <form class="search-box" onSubmit=${add}>
           ${I.search}
-          <input ref=${input} value=${url} onInput=${(e) => setUrl(e.currentTarget.value)} placeholder=${searchKind === 'playlists' ? 'Search playlists or paste URL…' : searchKind === 'ytm' ? 'Search YouTube Music or paste URL…' : 'Search songs or paste YouTube URL…'} spellcheck="false" disabled=${!!(s && s.busy)} />
+          <input ref=${input} value=${url} onInput=${(e) => setUrl(e.currentTarget.value)} placeholder=${searchKind === 'playlists' ? 'Search playlists or paste YouTube / Spotify URL…' : searchKind === 'ytm' ? 'Search YouTube Music or paste URL…' : 'Search songs or paste YouTube / Spotify URL…'} spellcheck="false" disabled=${!!(s && s.busy)} />
           ${url && html`<button type="button" class="icon-btn" onClick=${() => setUrl('')}>${I.x}</button>`}
         </form>
         ${note && html`<div class=${'hint ' + (note.bad ? 'bad' : 'good')} role="status">${note.text}</div>`}
@@ -546,7 +546,7 @@ function App() {
         ` : html`
           <div class="card-title"><button class="lnk" onClick=${() => setOpenId(null)}>‹ Library</button><span class="sub">/ ${open.name} · ${open.count}</span></div>
           <div class="card-actions">
-            ${open.kind === 'youtube' && html`<button class="icon-btn" onClick=${() => call('wd.sync', { id: open.id })} title="Sync from YouTube">${I.sync}</button>`}
+            ${(open.kind === 'youtube' || open.kind === 'spotify') && html`<button class="icon-btn" onClick=${() => call('wd.sync', { id: open.id })} title=${open.kind === 'spotify' ? 'Sync from Spotify' : 'Sync from YouTube'}>${I.sync}</button>`}
             <button class="chip-btn pri" onClick=${() => call('wd.play', { id: open.id, shuffle: false })} disabled=${!open.count}>Play</button>
           </div>
         `}
@@ -559,10 +559,10 @@ function App() {
 
       ${!open && html`<div class="rows">
         ${tapes.map((t, i) => html`<div key=${t.id} class=${'row' + (i === sel ? ' sel' : '') + (s && s.from === t.id ? ' cur' : '')} onClick=${() => setOpenId(t.id)} onMouseEnter=${() => setSel(i)}>
-          <span class="ico">${s && s.from === t.id && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : t.kind === 'youtube' ? I.list : I.disc}</span>
+          <span class="ico">${s && s.from === t.id && playing ? html`<span class="eq"><i></i><i></i><i></i></span>` : t.kind === 'spotify' ? html`<span class="dot live" title="Spotify"></span>` : t.kind === 'youtube' ? I.list : I.disc}</span>
           <div class="main">
             <div class="nm">${t.name}</div>
-            <div class="meta">${t.count} tracks${t.duration ? ' · ' + long(t.duration) : ''}${t.syncedAt ? ' · synced ' + ago(t.syncedAt) + ' ago' : ''}</div>
+            <div class="meta">${t.kind === 'spotify' ? 'Spotify · ' : ''}${t.count} tracks${t.duration ? ' · ' + long(t.duration) : ''}${t.syncedAt ? ' · synced ' + ago(t.syncedAt) + ' ago' : ''}</div>
           </div>
           <span class="acts"><button class="icon-btn" onClick=${(e) => { e.stopPropagation(); call('wd.play', { id: t.id }) }} title="Play deck">${I.play}</button></span>
           <span class="chev">›</span>

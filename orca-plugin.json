@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "wavedeck",
   "name": "WaveDeck",
-  "version": "1.4.0",
-  "description": "Low-RAM YouTube & YouTube Music player in your Orca sidebar. Cover thumbnail preview, Eco mode, live video, song & playlist search, YouTube Music cookie snapshot sign-in, speed, mute, and sleep timer.",
+  "version": "1.5.0",
+  "description": "Low-RAM YouTube, YouTube Music & Spotify player in your Orca sidebar. Paste Spotify tracks/albums/playlists/artists, Cover thumbnail preview, Eco mode, live video, song & playlist search, speed, mute, and sleep timer.",
   "author": {
     "name": "PerfectDraft",
     "url": "https://github.com/PerfectDraft"

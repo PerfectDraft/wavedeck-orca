@@ -25,7 +25,9 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
 const MODES = ['eco', 'cover', 'video']
 const BROWSERS = ['firefox', 'chrome', 'edge', 'brave', 'vivaldi', 'opera', 'chromium']
 const SEARCH_KINDS = ['songs', 'playlists', 'ytm']
-const COVER_HOST = /^https:\/\/([a-z0-9-]+\.)*(ytimg\.com|youtube\.com|ggpht\.com|googleusercontent\.com)\//i
+const COVER_HOST = /^https:\/\/([a-z0-9-]+\.)*(ytimg\.com|youtube\.com|ggpht\.com|googleusercontent\.com|spotifycdn\.com|scdn\.co)\//i
+const SPOTIFY_URL = /^https?:\/\/(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|artist)\/([A-Za-z0-9]+)|(?:spotify\.link|spoti\.fi)\/\S+)/i
+const isSpotifyUrl = (u) => typeof u === 'string' && SPOTIFY_URL.test(u.trim())
 const isWin = process.platform === 'win32'
 const isUrl = (u) => typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim())
 const uid = () => Math.random().toString(36).slice(2, 10)
@@ -117,6 +119,94 @@ const trackFrom = (e) => ({
   channel: e.channel || e.uploader || null,
   thumb: thumbOf(e),
 })
+
+async function fetchSpotifyEntity(rawUrl) {
+  let u = rawUrl.trim()
+  if (/^https?:\/\/(?:spotify\.link|spoti\.fi)\//i.test(u)) {
+    const redir = await fetch(u, { redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } })
+    u = redir.url || u
+  }
+  const m = u.match(/^https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|artist)\/([A-Za-z0-9]+)/i)
+  if (!m) throw new Error('Could not read that Spotify link (supports track, album, playlist, artist)')
+  const kind = m[1].toLowerCase(), id = m[2]
+  const canonical = `https://open.spotify.com/${kind}/${id}`
+  const res = await fetch(`https://open.spotify.com/embed/${kind}/${id}`, {
+    headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' },
+  })
+  if (!res.ok) throw new Error('Spotify link is private or unavailable')
+  const html = await res.text()
+  const nm = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
+  if (!nm) throw new Error('Could not parse Spotify page')
+  const ent = JSON.parse(nm[1])?.props?.pageProps?.state?.data?.entity
+  if (!ent) throw new Error('Spotify link is empty or unavailable')
+
+  const cover = ent.visualIdentity?.image?.[0]?.url || ent.coverArt?.sources?.[0]?.url || null
+  const name = ent.name || ent.title || 'Spotify'
+  const cleanSub = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim()
+
+  if (kind === 'track') {
+    const artist = (ent.artists || []).map((a) => a.name).filter(Boolean).join(', ') || cleanSub(ent.subtitle)
+    const dur = ent.duration ? Math.round(ent.duration / 1000) : null
+    return {
+      kind: 'track',
+      canonical,
+      track: {
+        id: `sp_${id}`,
+        url: canonical,
+        title: name,
+        channel: artist || null,
+        duration: dur,
+        thumb: cover,
+        spotifyQuery: artist ? `${artist} - ${name}` : name,
+        resolvedUrl: null,
+      },
+    }
+  }
+
+  const tracks = (ent.trackList || []).map((it) => {
+    const tid = (it.uri && it.uri.split(':').pop()) || uid()
+    const artist = cleanSub(it.subtitle)
+    const title = it.title || 'untitled'
+    return {
+      id: `sp_${tid}`,
+      url: `https://open.spotify.com/track/${tid}`,
+      title,
+      channel: artist || null,
+      duration: it.duration ? Math.round(it.duration / 1000) : null,
+      thumb: cover,
+      spotifyQuery: artist ? `${artist} - ${title}` : title,
+      resolvedUrl: null,
+    }
+  })
+  if (!tracks.length) throw new Error('That Spotify playlist or album has no public tracks')
+  const deckTitle = kind === 'artist' ? `${name} · Top Tracks` : name
+  return { kind: 'collection', canonical, name: deckTitle, tracks }
+}
+
+const BAD_MATCH_WORDS = /\b(live|cover|karaoke|reaction|8d|slowed|reverb|sped up|nightcore|1 hour|10 hours|instrumental|tutorial|piano version)\b/i
+function pickBestYouTubeMatch(entries, track) {
+  const want = `${track.channel || ''} ${track.title || ''}`.toLowerCase()
+  const targetDur = track.duration || 0
+  let best = null, bestScore = -1e9
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    if (!e || !(e.url || e.id)) continue
+    let score = (entries.length - i) * 3
+    const t = `${e.title || ''} ${e.channel || e.uploader || ''}`
+    if (targetDur > 0 && e.duration > 0) {
+      const diff = Math.abs(e.duration - targetDur)
+      if (diff <= 4) score += 45
+      else if (diff <= 12) score += 28
+      else if (diff <= 30) score += 10
+      else if (diff > 90) score -= 35
+    }
+    if (/ - topic$/i.test(e.channel || e.uploader || '') || /official audio|official music video|vevo/i.test(t)) score += 18
+    const bad = t.match(BAD_MATCH_WORDS)
+    if (bad && !want.includes(bad[0].toLowerCase())) score -= 28
+    if (score > bestScore) { bestScore = score; best = e }
+  }
+  return best ? trackFrom(best) : null
+}
 
 const YT_COOKIE_DOMAIN = /(^|\.)(youtube\.com|google\.com|youtu\.be|ytimg\.com|googleusercontent\.com)$/i
 const KEY_COOKIE_NAMES = /^(SAPISID|APISID|HSID|SSID|SID|SIDCC|LOGIN_INFO|PREF|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|YSC|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSIDTS|__Secure-3PSIDTS|__Secure-1PSIDCC|__Secure-3PSIDCC|__Secure-YEC|SOCS|CONSENT)$/
@@ -281,7 +371,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       post('wd.cover', currentCover)
       return
     }
-    const vid = videoIdOf(t.url)
+    const vid = videoIdOf(t.resolvedUrl || t.url)
     const candidates = [
       t.thumb,
       vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : null,
@@ -472,6 +562,9 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       if (resumeAt > 1) cmd(['seek', resumeAt, 'absolute']).catch(() => {})
       resumeAt = 0
       restartVideo()
+      // Silently pre-resolve the next Spotify track so skipping/advancing is instant
+      const nxt = S.queue[S.qi + 1]
+      if (nxt && isSpotifyUrl(nxt.url) && !nxt.resolvedUrl) resolvePlayableUrl(nxt).catch(() => {})
     } else if (m.event === 'end-file') {
       if (m.reason !== 'eof' && m.reason !== 'error') return
       const cur = S.queue[S.qi], pos = S.player.pos, dur = S.player.dur
@@ -780,9 +873,58 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     return { tape: target.id, message: playNow ? `Playing “${track.title}”` : `Added “${track.title}” to “${target.name}”` }
   }
 
+  const resolving = new Map()
+  async function resolvePlayableUrl(t) {
+    if (!t) return null
+    if (!isSpotifyUrl(t.url)) return t.url
+    if (t.resolvedUrl && isUrl(t.resolvedUrl)) return t.resolvedUrl
+    if (resolving.has(t.url)) return resolving.get(t.url)
+    const p = (async () => {
+      const q = (t.spotifyQuery || `${t.channel ? t.channel + ' - ' : ''}${t.title}`).trim()
+      const raw = await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', `ytsearch5:${q} audio`], { timeout: 30000 })
+      const d = JSON.parse(raw)
+      const match = pickBestYouTubeMatch(d.entries || [], t)
+      if (!match) throw new Error(`Could not find YouTube audio for “${t.title}”`)
+      t.resolvedUrl = match.url
+      if (!t.duration && match.duration) t.duration = match.duration
+      if (!t.thumb && match.thumb) t.thumb = match.thumb
+      // Persist cached YouTube URL back onto the saved track in library
+      for (const deck of S.tapes) {
+        const hit = deck.tracks.find((x) => x.url === t.url)
+        if (hit && !hit.resolvedUrl) { hit.resolvedUrl = match.url; if (!hit.duration && match.duration) hit.duration = match.duration }
+      }
+      save()
+      return match.url
+    })().finally(() => resolving.delete(t.url))
+    resolving.set(t.url, p)
+    return p
+  }
+
   async function add({ url, into, searchKind = 'songs' }) {
     if (!isUrl(url)) return search({ query: url, kind: searchKind })
     url = url.trim()
+    if (isSpotifyUrl(url)) {
+      S.busy = { what: 'reading Spotify link', url }; pub()
+      try {
+        const sp = await fetchSpotifyEntity(url)
+        if (sp.kind === 'track') {
+          const target = S.tapes.find((t) => t.id === into && t.kind === 'mix') || S.tapes.find((t) => t.id === SINGLES)
+          if (target.tracks.some((x) => x.url === sp.track.url)) return { tape: target.id, message: `Already in “${target.name}”` }
+          target.tracks.push(sp.track); save()
+          return { tape: target.id, message: `Added “${sp.track.title}” from Spotify to “${target.name}”` }
+        }
+        const existing = S.tapes.find((t) => t.kind === 'spotify' && t.url === sp.canonical)
+        if (existing) {
+          const prevResolved = new Map(existing.tracks.filter((x) => x.resolvedUrl).map((x) => [x.url, x.resolvedUrl]))
+          existing.tracks = sp.tracks.map((tr) => ({ ...tr, resolvedUrl: prevResolved.get(tr.url) || null }))
+          existing.syncedAt = Date.now(); save()
+          return { tape: existing.id, message: `Synced Spotify “${existing.name}”: ${existing.tracks.length} tracks` }
+        }
+        const t = { id: uid(), name: sp.name, kind: 'spotify', url: sp.canonical, syncedAt: Date.now(), tracks: sp.tracks }
+        S.tapes.unshift(t); save()
+        return { tape: t.id, message: `Imported Spotify “${t.name}” (${sp.tracks.length} tracks)` }
+      } finally { S.busy = null; pub() }
+    }
     S.busy = { what: 'reading the link', url }; pub()
     try {
       const baseArgs = ['-J', '--flat-playlist', '--no-warnings', '--', url]
@@ -814,7 +956,20 @@ export function createEngine({ post, store, secrets = null, log = console }) {
 
   async function sync({ id }) {
     const t = tape(id)
-    if (t.kind !== 'youtube') throw new Error('only YouTube playlists can be synced')
+    if (t.kind === 'spotify') {
+      S.busy = { what: 'syncing Spotify ' + t.name, url: t.url }; pub()
+      try {
+        const sp = await fetchSpotifyEntity(t.url)
+        if (sp.kind !== 'collection') throw new Error('cannot sync a single track')
+        const before = t.tracks.length
+        const prevResolved = new Map(t.tracks.filter((x) => x.resolvedUrl).map((x) => [x.url, x.resolvedUrl]))
+        t.tracks = sp.tracks.map((tr) => ({ ...tr, resolvedUrl: prevResolved.get(tr.url) || null }))
+        t.syncedAt = Date.now(); save()
+        const diff = t.tracks.length - before
+        return { message: `Synced “${t.name}”: ${t.tracks.length} tracks${diff ? ` (${diff > 0 ? '+' : ''}${diff})` : ', nothing new'}` }
+      } finally { S.busy = null; pub() }
+    }
+    if (t.kind !== 'youtube') throw new Error('only YouTube or Spotify playlists can be synced')
     S.busy = { what: 'syncing ' + t.name, url: t.url }; pub()
     try {
       const limitArgs = /feed\/history/.test(t.url) ? ['--playlist-end', '50'] : []
@@ -844,7 +999,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   function rename({ id, name }) { const t = tape(id); t.name = String(name || '').trim().slice(0, 60) || t.name; save(); pub(); return { message: 'Renamed to “' + t.name + '”' } }
   function del({ id }) { if (id === SINGLES) throw new Error('Singles stays as your default loose-track deck'); const t = tape(id); S.tapes = S.tapes.filter((x) => x !== t); if (S.from === id) S.from = null; save(); pub(); return { message: `Removed “${t.name}”` } }
   function tracks({ id }) { const t = tape(id); return { ...tapeInfo(t), tracks: t.tracks.slice(0, 2000) } }
-  function removeTrack({ id, trackId }) { const t = tape(id); if (t.kind !== 'mix') throw new Error('this deck mirrors a YouTube playlist; edit it on YouTube and sync'); t.tracks = t.tracks.filter((x) => x.id !== trackId); save(); pub(); return { message: 'Removed' } }
+  function removeTrack({ id, trackId }) { const t = tape(id); if (t.kind !== 'mix') throw new Error('this deck mirrors a YouTube or Spotify playlist; edit it there and sync'); t.tracks = t.tracks.filter((x) => x.id !== trackId); save(); pub(); return { message: 'Removed' } }
   function copy({ id, trackId, to }) {
     const tr = tape(id).tracks.find((x) => x.id === trackId), dst = tape(to)
     if (!tr) throw new Error('track not found'); if (dst.kind !== 'mix') throw new Error('you can only add tracks to your own mixes')
@@ -881,7 +1036,9 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     if (S.view.mode === 'cover') fetchCover(t).catch(() => {})
     pub()
     await startMpv()
-    await cmd(['loadfile', t.url, 'replace'])
+    const playUrl = await resolvePlayableUrl(t)
+    if (S.queue[S.qi] !== t) return
+    await cmd(['loadfile', playUrl, 'replace'])
     await cmd(['set_property', 'pause', false])
   }
 
@@ -1010,14 +1167,15 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   }
 
   async function videoUrl(t) {
-    const hit = vurls.get(t.url)
+    const targetUrl = await resolvePlayableUrl(t)
+    const hit = vurls.get(targetUrl)
     if (hit && Date.now() - hit.at < 3600e3) return hit.url
-    const baseArgs = ['-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', t.url]
+    const baseArgs = ['-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', targetUrl]
     const out = await run('yt-dlp', baseArgs, { timeout: 60000 })
     const url = out.split(/\r?\n/).map((s) => s.trim()).find(isUrl)
     if (!url) throw new Error('no video stream')
     if (vurls.size >= MAX_VURLS) vurls.delete(vurls.keys().next().value)
-    vurls.set(t.url, { url, at: Date.now() })
+    vurls.set(targetUrl, { url, at: Date.now() })
     return url
   }
 
