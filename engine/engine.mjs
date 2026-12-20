@@ -120,6 +120,36 @@ const trackFrom = (e) => ({
 })
 
 const b64url = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const YT_COOKIE_DOMAIN = /(^|\.)(youtube\.com|google\.com|youtu\.be|ytimg\.com|googleusercontent\.com)$/i
+const KEY_COOKIE_NAMES = /^(SAPISID|APISID|HSID|SSID|SID|SIDCC|LOGIN_INFO|PREF|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|YSC|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSIDTS|__Secure-3PSIDTS|__Secure-1PSIDCC|__Secure-3PSIDCC|__Secure-YEC|SOCS|CONSENT)$/
+
+function filterYouTubeCookies(raw) {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const kept = []
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const isHttpOnly = trimmed.startsWith('#HttpOnly_')
+    if (trimmed.startsWith('#') && !isHttpOnly) continue
+    const body = isHttpOnly ? trimmed.slice('#HttpOnly_'.length) : trimmed
+    const cols = body.split('\t')
+    if (cols.length < 7) continue
+    const domain = cols[0].trim()
+    const exp = Number(cols[4])
+    if (!YT_COOKIE_DOMAIN.test(domain)) continue
+    if (Number.isFinite(exp) && exp > 0 && exp < nowSec) continue
+    kept.push({ line: trimmed, domain, name: cols[5] })
+  }
+  const format = (arr) => '# Netscape HTTP Cookie File\n' + arr.map((x) => x.line).join('\n') + '\n'
+  let out = format(kept)
+  if (out.length > 60000) {
+    out = format(kept.filter((x) => /youtube\.com$/i.test(x.domain) || KEY_COOKIE_NAMES.test(x.name)))
+  }
+  if (out.length > 60000) {
+    out = format(kept.filter((x) => KEY_COOKIE_NAMES.test(x.name)))
+  }
+  return out
+}
 
 export function createEngine({ post, store, secrets = null, log = console }) {
   const S = {
@@ -714,8 +744,8 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       if (!fp || !fs.existsSync(fp)) throw new Error('cookies.txt file not found at that path')
       candidate = { kind: 'file', filePath: fp, label: path.basename(fp), connectedAt: Date.now() }
     } else if (kind === 'text') {
-      const txt = String(cookiesText || '').trim()
-      if (!txt || (!/youtube\.com/i.test(txt) && !/google\.com/i.test(txt))) {
+      const txt = filterYouTubeCookies(cookiesText)
+      if (!/youtube\.com|google\.com/i.test(txt)) {
         throw new Error('paste a valid Netscape cookies.txt exported from music.youtube.com')
       }
       writeTempCookie(txt); wroteTemp = true
@@ -742,13 +772,13 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       }
       if (!ok) throw lastErr || new Error('could not verify YouTube Music session')
       if (candidate.kind === 'browser' && fs.existsSync(tempCookiePath)) {
-        const snap = fs.readFileSync(tempCookiePath, 'utf8')
-        if (snap.trim()) {
-          hasTempCookie = true
-          if (secrets) await secrets.set('ytm.cookies', snap)
-        }
+        const filtered = filterYouTubeCookies(fs.readFileSync(tempCookiePath, 'utf8'))
+        writeTempCookie(filtered)
+        if (secrets) await secrets.set('ytm.cookies', filtered)
       } else if (candidate.kind === 'text' && secrets) {
-        await secrets.set('ytm.cookies', String(cookiesText || '').trim())
+        const filtered = filterYouTubeCookies(cookiesText)
+        writeTempCookie(filtered)
+        await secrets.set('ytm.cookies', filtered)
       }
       mpvNoAuth = false
       S.auth = candidate
