@@ -1,0 +1,689 @@
+// WaveDeck engine: lean YouTube audio & visual deck for Windows/macOS/Linux.
+//   audio  -> one mpv process (audio only, 3MiB cache, auto-idle shutdown), driven over JSON IPC
+//   eco    -> zero-ffmpeg reactive spectrum mode (saves ~50MB RAM + video CPU)
+//   video  -> optional ffmpeg 160x90 @ 12fps decoder (only while panel is visible in video/ascii/dots)
+//   search -> built-in YouTube search via yt-dlp ytsearch5
+//   decks  -> playlists (syncable YouTube playlists + custom mixes)
+
+import { spawn } from 'node:child_process'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import fs from 'node:fs'
+import { frameToAscii, frameToBraille, frameToPixels, fit, SX, SY } from './ascii.mjs'
+
+const FPS = 12
+const MW = 160, MH = 90
+const MAX_VURLS = 20
+const IDLE_PAUSE_MS = 5 * 60e3
+const IDLE_STOP_MS = 60e3
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
+const MODES = ['eco', 'video', 'ascii', 'dots']
+const isWin = process.platform === 'win32'
+const isUrl = (u) => typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim())
+const uid = () => Math.random().toString(36).slice(2, 10)
+const SINGLES = 'singles'
+
+// Enrich PATH for desktop launchers
+{
+  const extra = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin'),
+        path.join(os.homedir(), 'scoop', 'shims'),
+        path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links'),
+        'C:\\Program Files\\MPV Player',
+      ]
+    : ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')]
+  const parts = (process.env.PATH || '').split(path.delimiter)
+  process.env.PATH = parts.concat(extra.filter((d) => !parts.includes(d))).join(path.delimiter)
+}
+
+const TOOLS = ['mpv', 'yt-dlp', 'ffmpeg']
+const hasTool = (bin) => new Promise((resolve) => {
+  const p = spawn(bin, ['--version'], { stdio: 'ignore', windowsHide: true })
+  p.on('error', () => resolve(false))
+  p.on('close', () => resolve(true))
+})
+
+function installHint(missing) {
+  if (!missing.length) return null
+  const list = missing.join(' ')
+  if (process.platform === 'darwin') return { cmd: `brew install ${list}`, note: 'needs Homebrew (brew.sh)' }
+  if (isWin) {
+    const map = { mpv: 'shinchiro.mpv', ffmpeg: 'Gyan.FFmpeg', 'yt-dlp': 'yt-dlp.yt-dlp' }
+    return { cmd: `winget install ${missing.map((m) => map[m] || m).join(' ')}`, note: 'restart Orca or click check again after installing' }
+  }
+  let id = ''
+  try {
+    const r = fs.readFileSync('/etc/os-release', 'utf8')
+    id = ((r.match(/^ID=(.*)$/m) || [])[1] || '') + ' ' + ((r.match(/^ID_LIKE=(.*)$/m) || [])[1] || '')
+  } catch (e) {}
+  if (/fedora|rhel|centos/.test(id)) return { cmd: `sudo dnf install ${list}`, note: missing.includes('ffmpeg') ? 'full ffmpeg comes from RPM Fusion; ffmpeg-free also works' : null }
+  if (/arch/.test(id)) return { cmd: `sudo pacman -S ${list}`, note: null }
+  if (/debian|ubuntu/.test(id)) return { cmd: `sudo apt install ${list}`, note: missing.includes('yt-dlp') ? "if YouTube links fail, apt's yt-dlp is too old: pipx install yt-dlp" : null }
+  return { cmd: list, note: 'install these with your package manager' }
+}
+
+function run(cmd, args, { timeout = 60000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let out = '', err = ''
+    const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(cmd + ' took too long')) }, timeout)
+    p.stdout.on('data', (d) => (out += d))
+    p.stderr.on('data', (d) => (err += d))
+    p.on('error', (e) => { clearTimeout(t); reject(new Error(e.code === 'ENOENT' ? cmd + ' is not installed' : e.message)) })
+    p.on('close', (code) => { clearTimeout(t); code === 0 ? resolve(out) : reject(new Error(friendly(err))) })
+  })
+}
+
+function friendly(err) {
+  const e = (err || '').trim().split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || (err || '').trim().split(/\r?\n/).pop() || 'failed'
+  if (/private/i.test(e)) return 'that playlist or video is private. Set it to Unlisted on YouTube and paste it again'
+  if (/does not exist|not found|unavailable/i.test(e)) return 'YouTube says that link is unavailable'
+  if (/sign in|age/i.test(e)) return 'YouTube wants a sign-in for this one (age-restricted or members only)'
+  if (/unsupported url/i.test(e)) return 'that link is not something WaveDeck can play'
+  return e.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/, '').slice(0, 200)
+}
+
+const thumbOf = (x) => (x.thumbnails && x.thumbnails.length ? x.thumbnails[x.thumbnails.length - 1].url : x.thumbnail) || null
+const trackFrom = (e) => ({
+  id: e.id || uid(),
+  url: e.url && isUrl(e.url) ? e.url : e.webpage_url || 'https://www.youtube.com/watch?v=' + e.id,
+  title: e.title || 'untitled',
+  duration: e.duration || null,
+  channel: e.channel || e.uploader || null,
+  thumb: thumbOf(e),
+})
+
+export function createEngine({ post, store, log = console }) {
+  const S = {
+    tapes: [],
+    queue: [], qi: -1, from: null,
+    shuffle: false, repeat: false,
+    player: { title: null, channel: null, pos: 0, dur: 0, paused: true, vol: 70, muted: false, speed: 1, loading: false, error: null, mpvAlive: false },
+    view: { cols: 0, rows: 0, visible: false, color: true, mode: 'eco' },
+    sleepUntil: null,
+    busy: null,
+    missing: [],
+  }
+
+  async function checkTools() {
+    const ok = await Promise.all(TOOLS.map(hasTool))
+    S.missing = TOOLS.filter((_, i) => !ok[i])
+    if (S.missing.length) log.warn('missing tools', S.missing.join(', '))
+    pub()
+    return { missing: S.missing }
+  }
+  checkTools()
+  let posAt = Date.now()
+
+  // ---------------------------------------------------------------- persistence
+  const save = () => store.set('wavedeck.v1', {
+    tapes: S.tapes, vol: S.player.vol, muted: S.player.muted, speed: S.player.speed,
+    shuffle: S.shuffle, repeat: S.repeat, color: S.view.color, mode: S.view.mode,
+  }).catch((e) => log.warn('save failed', e.message))
+
+  const ensureSingles = () => {
+    if (!S.tapes.find((t) => t.id === SINGLES)) S.tapes.push({ id: SINGLES, name: 'Singles', kind: 'mix', tracks: [] })
+  }
+
+  const ready = (async () => {
+    try {
+      const d = (await store.get('wavedeck.v1')) || (await store.get('tape.v2'))
+      if (d) {
+        S.tapes = d.tapes || []
+        S.player.vol = d.vol ?? 70
+        S.player.muted = !!d.muted
+        S.player.speed = SPEEDS.includes(d.speed) ? d.speed : 1
+        S.shuffle = !!d.shuffle
+        S.repeat = !!d.repeat
+        S.view.color = d.color ?? true
+        S.view.mode = MODES.includes(d.mode) ? d.mode : 'eco'
+      }
+    } catch (e) { log.warn('load failed', e.message) }
+    ensureSingles()
+  })()
+
+  // ---------------------------------------------------------------- state broadcast
+  let stateTimer = null
+  const pub = () => { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = null; post('wd.state', snapshot()) }, 80) }
+  const tapeInfo = (t) => ({
+    id: t.id, name: t.name, kind: t.kind, url: t.url || null, count: t.tracks.length,
+    duration: t.tracks.reduce((a, x) => a + (x.duration || 0), 0), syncedAt: t.syncedAt || null,
+  })
+  const snapshot = () => ({
+    tapes: S.tapes.map(tapeInfo), from: S.from, qi: S.qi, qn: S.queue.length, current: S.queue[S.qi] || null,
+    hasNext: S.qi >= 0 && (S.qi + 1 < S.queue.length || S.repeat), hasPrev: S.qi >= 0,
+    shuffle: S.shuffle, repeat: S.repeat, player: S.player, color: S.view.color, mode: S.view.mode,
+    sleepUntil: S.sleepUntil, busy: S.busy, missing: S.missing, install: installHint(S.missing),
+  })
+  const tape = (id) => { const t = S.tapes.find((x) => x.id === id); if (!t) throw new Error('that deck no longer exists'); return t }
+
+  // ---------------------------------------------------------------- mpv (low-RAM + auto-idle)
+  let mpv = null, sock = null, buf = '', reqId = 0, mpvStarting = null, idleTimer = null
+  const pending = new Map()
+  const sockPath = isWin ? `\\\\.\\pipe\\wavedeck-mpv-${process.pid}` : path.join(os.tmpdir(), `wavedeck-mpv-${process.pid}.sock`)
+
+  function clearIdleTimer() { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null } }
+  function scheduleIdleShutdown(ms) {
+    clearIdleTimer()
+    if (!mpv) return
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (S.player.paused && mpv) {
+        log.info('mpv idle shutdown to free RAM')
+        shutdownMpv()
+      }
+    }, ms)
+  }
+  function shutdownMpv() {
+    clearIdleTimer()
+    stopVideo()
+    if (sock) { try { sock.write('{"command":["quit"]}\n'); sock.end() } catch (e) {} sock = null }
+    if (mpv) { const p = mpv; mpv = null; setTimeout(() => { try { p.kill() } catch (e) {} }, 250) }
+    S.player.mpvAlive = false
+    pub()
+  }
+
+  function startMpv() {
+    clearIdleTimer()
+    if (mpv && sock) return Promise.resolve()
+    if (mpvStarting) return mpvStarting
+    if (!isWin) try { fs.unlinkSync(sockPath) } catch (e) {}
+    const proc = spawn('mpv', [
+      '--no-video', '--idle=yes', '--no-terminal', '--force-window=no',
+      '--input-ipc-server=' + sockPath,
+      '--ytdl-format=bestaudio/best',
+      '--cache=yes', '--demuxer-max-bytes=3MiB', '--demuxer-max-back-bytes=512KiB',
+      '--no-sub', '--no-sub-auto',
+      '--volume=' + S.player.vol,
+      '--mute=' + (S.player.muted ? 'yes' : 'no'),
+      '--speed=' + S.player.speed,
+      '--audio-display=no', '--osc=no',
+    ], { stdio: 'ignore', windowsHide: true })
+    mpv = proc
+    proc.on('exit', () => {
+      if (mpv === proc) mpv = null
+      if (sock) { try { sock.destroy() } catch (e) {} sock = null }
+      for (const [, p] of pending) p.reject(new Error('player stopped'))
+      pending.clear()
+      S.player.paused = true
+      S.player.mpvAlive = false
+      stopVideo()
+      pub()
+    })
+    proc.on('error', (e) => {
+      S.player.error = e.code === 'ENOENT' ? 'mpv is not installed' : e.message
+      if (mpv === proc) mpv = null
+      S.player.mpvAlive = false
+      pub()
+    })
+    mpvStarting = new Promise((resolve, reject) => {
+      let tries = 0
+      const go = () => {
+        if (mpv !== proc) { reject(new Error('mpv did not start')); return }
+        const c = net.connect(sockPath)
+        c.on('connect', () => { sock = c; S.player.mpvAlive = true; wire(c); pub(); resolve() })
+        c.on('error', () => {
+          c.destroy()
+          if (++tries > 60) {
+            try { proc.kill() } catch (e) {}
+            if (mpv === proc) mpv = null
+            reject(new Error('mpv did not start'))
+          } else setTimeout(go, 100)
+        })
+      }
+      go()
+    }).finally(() => { mpvStarting = null })
+    return mpvStarting
+  }
+
+  function wire(c) {
+    c.on('data', (d) => {
+      buf += d
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1)
+        if (!line) continue
+        let m; try { m = JSON.parse(line) } catch (e) { continue }
+        if (m.request_id && pending.has(m.request_id)) {
+          const p = pending.get(m.request_id); pending.delete(m.request_id)
+          m.error === 'success' ? p.resolve(m.data) : p.reject(new Error(m.error))
+        } else if (m.event) onMpv(m)
+      }
+    })
+    ;['time-pos', 'duration', 'pause', 'media-title', 'volume', 'mute', 'speed', 'paused-for-cache']
+      .forEach((n, i) => cmd(['observe_property', i + 1, n]).catch(() => {}))
+    cmd(['af', 'add', '@lv:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level]']).catch(() => {})
+  }
+
+  function cmd(c) {
+    if (!sock) return Promise.reject(new Error('player not running'))
+    const id = ++reqId
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject })
+      sock.write(JSON.stringify({ command: c, request_id: id }) + '\n')
+      setTimeout(() => { if (pending.delete(id)) reject(new Error('player did not answer')) }, 8000)
+    })
+  }
+
+  let lastPosPub = 0
+  function onMpv(m) {
+    if (m.event === 'property-change') {
+      const v = m.data
+      if (m.name === 'time-pos') {
+        if (v != null) { S.player.pos = v; posAt = Date.now(); if (posAt - lastPosPub > 1000) { lastPosPub = posAt; pub() } }
+        return
+      }
+      if (m.name === 'duration') S.player.dur = v || S.player.dur
+      else if (m.name === 'pause') {
+        S.player.paused = !!v
+        if (v) { stopVideo(); scheduleIdleShutdown(IDLE_PAUSE_MS) }
+        else { clearIdleTimer(); restartVideo() }
+      }
+      else if (m.name === 'media-title') { if (v && !/^watch\?v=/.test(v)) S.player.title = v }
+      else if (m.name === 'volume') S.player.vol = Math.round(v || 0)
+      else if (m.name === 'mute') S.player.muted = !!v
+      else if (m.name === 'speed' && typeof v === 'number') S.player.speed = Math.round(v * 100) / 100
+      else if (m.name === 'paused-for-cache') S.player.loading = !!v
+      pub()
+    } else if (m.event === 'file-loaded') {
+      S.player.loading = false; S.player.error = null; pub()
+      if (resumeAt > 1) cmd(['seek', resumeAt, 'absolute']).catch(() => {})
+      resumeAt = 0
+      restartVideo()
+    } else if (m.event === 'end-file') {
+      if (m.reason !== 'eof' && m.reason !== 'error') return
+      const cur = S.queue[S.qi], pos = S.player.pos, dur = S.player.dur
+      log.info('track ended', m.reason, m.file_error || '', `${pos.toFixed(1)}/${(dur || 0).toFixed(0)}s`, 'try', tries)
+      const early = m.reason === 'eof' && dur > 20 && pos < dur - 8
+      if (m.reason === 'eof' && !early) { next(true).catch(() => {}); return }
+      if (cur && tries < 2) {
+        tries++
+        S.player.loading = true; S.player.error = null; pub()
+        setTimeout(() => { if (S.queue[S.qi] === cur) load(S.qi, { resume: Math.max(0, pos - 1) }).catch(() => {}) }, 700)
+        return
+      }
+      S.player.error = 'YouTube would not play “' + ((cur || {}).title || 'this track') + '”, skipping'
+      S.player.loading = false; pub()
+      setTimeout(() => { if (S.queue[S.qi] === cur) next(true).catch(() => {}) }, 1500)
+    }
+  }
+  const clock = () => S.player.pos + (S.player.paused || S.player.loading ? 0 : ((Date.now() - posAt) / 1000) * (S.player.speed || 1))
+
+  // ---------------------------------------------------------------- sleep timer
+  let sleepTimer = null
+  function sleep({ mins }) {
+    if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null }
+    const m = Math.max(0, Math.min(240, Math.round(Number(mins) || 0)))
+    if (!m) { S.sleepUntil = null; pub(); return { message: 'sleep timer off' } }
+    S.sleepUntil = Date.now() + m * 60e3
+    sleepTimer = setTimeout(async () => {
+      sleepTimer = null; S.sleepUntil = null
+      S.player.paused = true
+      shutdownMpv()
+      post('wd.note', { text: 'sleep timer finished — playback paused & RAM freed' })
+    }, m * 60e3)
+    pub()
+    return { message: `sleep timer set for ${m} min` }
+  }
+
+  // ---------------------------------------------------------------- search & decks
+  async function search({ query }) {
+    const q = String(query || '').trim()
+    if (!q) throw new Error('type something to search')
+    S.busy = { what: 'searching YouTube', url: q }; pub()
+    try {
+      const raw = await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', 'ytsearch5:' + q], { timeout: 60000 })
+      const d = JSON.parse(raw)
+      const results = (d.entries || []).filter((e) => e && (e.url || e.id)).slice(0, 5).map(trackFrom)
+      return { query: q, results }
+    } finally { S.busy = null; pub() }
+  }
+
+  async function addTrack({ track, into, playNow }) {
+    const target = S.tapes.find((t) => t.id === into && t.kind === 'mix') || S.tapes.find((t) => t.id === SINGLES)
+    let idx = target.tracks.findIndex((x) => x.url === track.url)
+    if (idx < 0) {
+      target.tracks.push({ ...track, id: track.id || uid() })
+      idx = target.tracks.length - 1
+      save(); pub()
+    }
+    if (playNow) await play({ id: target.id, index: idx, shuffle: false })
+    return { tape: target.id, message: playNow ? `playing “${track.title}”` : `added “${track.title}” to “${target.name}”` }
+  }
+
+  async function add({ url, into }) {
+    if (!isUrl(url)) return search({ query: url })
+    url = url.trim()
+    S.busy = { what: 'reading the link', url }; pub()
+    try {
+      const raw = await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', url], { timeout: 120000 })
+      const d = JSON.parse(raw)
+      if (d._type === 'playlist') {
+        const tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
+        const existing = S.tapes.find((t) => t.kind === 'youtube' && t.url === url)
+        if (existing) {
+          existing.tracks = tracks; existing.syncedAt = Date.now(); save()
+          return { tape: existing.id, message: `“${existing.name}” synced: ${tracks.length} tracks` }
+        }
+        const t = { id: uid(), name: d.title || 'YouTube playlist', kind: 'youtube', url, syncedAt: Date.now(), tracks }
+        S.tapes.unshift(t); save()
+        return { tape: t.id, message: `new deck “${t.name}” with ${tracks.length} tracks` }
+      }
+      const target = S.tapes.find((t) => t.id === into && t.kind === 'mix') || S.tapes.find((t) => t.id === SINGLES)
+      const tr = trackFrom(d)
+      if (target.tracks.some((x) => x.url === tr.url)) return { tape: target.id, message: `already in “${target.name}”` }
+      target.tracks.push(tr); save()
+      return { tape: target.id, message: `added “${tr.title}” to “${target.name}”` }
+    } finally { S.busy = null; pub() }
+  }
+
+  async function sync({ id }) {
+    const t = tape(id)
+    if (t.kind !== 'youtube') throw new Error('only YouTube playlists can be synced')
+    S.busy = { what: 'syncing ' + t.name, url: t.url }; pub()
+    try {
+      const d = JSON.parse(await run('yt-dlp', ['-J', '--flat-playlist', '--no-warnings', '--', t.url], { timeout: 120000 }))
+      const before = t.tracks.length
+      t.tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
+      t.syncedAt = Date.now(); save()
+      const diff = t.tracks.length - before
+      return { message: `synced “${t.name}”: ${t.tracks.length} tracks${diff ? ` (${diff > 0 ? '+' : ''}${diff})` : ', nothing new'}` }
+    } finally { S.busy = null; pub() }
+  }
+
+  function create({ name }) {
+    const t = { id: uid(), name: String(name || '').trim().slice(0, 60) || 'New mix', kind: 'mix', tracks: [] }
+    S.tapes.splice(S.tapes.findIndex((x) => x.id === SINGLES), 0, t)
+    save(); pub()
+    return { tape: t.id, message: `made “${t.name}”. Paste links or search while it is open` }
+  }
+  function rename({ id, name }) { const t = tape(id); t.name = String(name || '').trim().slice(0, 60) || t.name; save(); pub(); return { message: 'renamed to “' + t.name + '”' } }
+  function del({ id }) { if (id === SINGLES) throw new Error('Singles stays as your default loose-track deck'); const t = tape(id); S.tapes = S.tapes.filter((x) => x !== t); if (S.from === id) S.from = null; save(); pub(); return { message: `removed “${t.name}”` } }
+  function tracks({ id }) { const t = tape(id); return { ...tapeInfo(t), tracks: t.tracks.slice(0, 2000) } }
+  function removeTrack({ id, trackId }) { const t = tape(id); if (t.kind !== 'mix') throw new Error('this deck mirrors a YouTube playlist; edit it on YouTube and sync'); t.tracks = t.tracks.filter((x) => x.id !== trackId); save(); pub(); return { message: 'removed' } }
+  function copy({ id, trackId, to }) {
+    const tr = tape(id).tracks.find((x) => x.id === trackId), dst = tape(to)
+    if (!tr) throw new Error('track not found'); if (dst.kind !== 'mix') throw new Error('you can only add tracks to your own mixes')
+    if (dst.tracks.some((x) => x.url === tr.url)) return { message: `already in “${dst.name}”` }
+    dst.tracks.push({ ...tr, id: uid() }); save(); pub(); return { message: `added to “${dst.name}”` }
+  }
+  function moveTape({ id, dir }) { const i = S.tapes.findIndex((x) => x.id === id), j = i + (dir < 0 ? -1 : 1); if (i < 0 || j < 0 || j >= S.tapes.length) return {}; const [x] = S.tapes.splice(i, 1); S.tapes.splice(j, 0, x); save(); pub(); return {} }
+
+  // ---------------------------------------------------------------- playback
+  async function play({ id, index, shuffle }) {
+    const t = tape(id)
+    if (!t.tracks.length) throw new Error(`“${t.name}” is empty`)
+    let q = t.tracks.slice(), start = Math.max(0, Math.min(index || 0, q.length - 1))
+    if (shuffle ?? S.shuffle) {
+      const first = index != null ? q.splice(start, 1)[0] : null
+      for (let i = q.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q[i], q[j]] = [q[j], q[i]] }
+      if (first) q.unshift(first)
+      start = 0
+    }
+    S.queue = q; S.from = t.id
+    await load(start)
+    return {}
+  }
+
+  let tries = 0, resumeAt = 0
+  async function load(i, { resume } = {}) {
+    if (i < 0 || i >= S.queue.length) return
+    if (resume == null) tries = 0
+    resumeAt = resume || 0
+    S.qi = i
+    const t = S.queue[i]
+    Object.assign(S.player, { title: t.title, channel: t.channel || null, pos: resumeAt, dur: t.duration || 0, loading: true, error: null })
+    posAt = Date.now()
+    stopVideo(); pub()
+    await startMpv()
+    await cmd(['loadfile', t.url, 'replace'])
+    await cmd(['set_property', 'pause', false])
+    if (resume == null) showArt(t)
+  }
+
+  async function next(auto = false) {
+    if (S.qi < 0) return {}
+    let i = S.qi + 1
+    if (i >= S.queue.length) {
+      if (!S.repeat) {
+        if (auto) { S.player.paused = true; stopVideo(); scheduleIdleShutdown(IDLE_PAUSE_MS); pub() }
+        return { message: auto ? '' : 'end of the deck. Turn on loop to go round again' }
+      }
+      i = 0
+    }
+    await load(i); return {}
+  }
+
+  async function prev() {
+    if (S.qi < 0) return {}
+    if (clock() > 4 || S.qi === 0) { await seek({ t: 0 }); return {} }
+    await load(S.qi - 1); return {}
+  }
+
+  async function toggle() {
+    if (!mpv || S.qi < 0) {
+      if (S.queue.length) { await load(Math.max(0, S.qi), { resume: S.player.pos > 1 ? S.player.pos : undefined }); return {} }
+      const t = S.tapes.find((x) => x.tracks.length)
+      if (t) return play({ id: t.id })
+      return { message: 'nothing to play yet. Search YouTube or paste a link first' }
+    }
+    await cmd(['cycle', 'pause']); return {}
+  }
+
+  async function seek({ t, rel }) {
+    if (!mpv || S.qi < 0) return {}
+    if (rel != null) await cmd(['seek', rel, 'relative'])
+    else await cmd(['seek', Math.max(0, t), 'absolute'])
+    setTimeout(restartVideo, 200)
+    return {}
+  }
+
+  async function volume({ v }) {
+    S.player.vol = Math.max(0, Math.min(130, Math.round(v)))
+    if (S.player.muted && S.player.vol > 0) S.player.muted = false
+    if (mpv) {
+      await cmd(['set_property', 'volume', S.player.vol]).catch(() => {})
+      await cmd(['set_property', 'mute', S.player.muted]).catch(() => {})
+    }
+    save(); pub(); return {}
+  }
+
+  async function mute() {
+    S.player.muted = !S.player.muted
+    if (mpv) await cmd(['set_property', 'mute', S.player.muted]).catch(() => {})
+    save(); pub(); return {}
+  }
+
+  async function speed({ v }) {
+    const nextSpeed = v != null ? Number(v) : SPEEDS[(SPEEDS.indexOf(S.player.speed) + 1) % SPEEDS.length]
+    S.player.speed = SPEEDS.includes(nextSpeed) ? nextSpeed : 1
+    if (mpv) await cmd(['set_property', 'speed', S.player.speed]).catch(() => {})
+    save(); pub(); return {}
+  }
+
+  function opt({ shuffle, repeat, color, mode }) {
+    if (shuffle != null) S.shuffle = !!shuffle
+    if (repeat != null) S.repeat = !!repeat
+    if (color != null) S.view.color = !!color
+    if (MODES.includes(mode) && mode !== S.view.mode) {
+      S.view.mode = mode
+      if (mode === 'eco') { stopVideo(); startEcoMeter() }
+      else if (!ff && !starting) restartVideo()
+    }
+    save(); pub(); return {}
+  }
+
+  async function stop() {
+    stopVideo()
+    if (mpv) await cmd(['stop']).catch(() => {})
+    Object.assign(S.player, { paused: true, title: null, channel: null, pos: 0, dur: 0 })
+    S.qi = -1; S.queue = []; S.from = null
+    scheduleIdleShutdown(IDLE_STOP_MS)
+    pub(); return {}
+  }
+
+  // ---------------------------------------------------------------- eco meter & lean video
+  let ff = null, ffBase = 0, ffN = 0, ffAt = 0, lead = 1.5, vq = [], tick = null, ecoTick = null
+  let art = null, shown = null, seq = 0, starting = false
+  const vurls = new Map()
+  const grid = () => (S.view.mode === 'video' ? [1, 1] : [SX, SY])
+  function convert(rgb) {
+    const { cols, rows, mode } = S.view, [gx, gy] = grid()
+    const px = fit(rgb, MW, MH, cols * gx, rows * gy)
+    return (mode === 'dots' ? frameToBraille : mode === 'video' ? frameToPixels : frameToAscii)(px, cols, rows)
+  }
+
+  let lvl = -60
+  const meter = () => cmd(['get_property', 'af-metadata/lv']).then((m) => {
+    const v = parseFloat(m && m['lavfi.astats.Overall.RMS_level'])
+    lvl = Number.isFinite(v) ? v : -60
+  }).catch(() => {})
+
+  const pack = (f) => ({ chars: f.chars, colors: Buffer.from(f.colors).toString('base64') })
+  const scaleTo = `scale=${MW}:${MH}:force_original_aspect_ratio=increase:flags=area,crop=${MW}:${MH}`
+
+  function startEcoMeter() {
+    if (ecoTick) { clearInterval(ecoTick); ecoTick = null }
+    if (S.view.mode !== 'eco' || !S.view.visible || S.player.paused || !mpv) return
+    ecoTick = setInterval(() => {
+      if (S.view.mode !== 'eco' || !S.view.visible || S.player.paused || !mpv) {
+        clearInterval(ecoTick); ecoTick = null; return
+      }
+      meter().then(() => post('wd.meter', { lvl }))
+    }, 180)
+  }
+
+  async function videoUrl(t) {
+    const hit = vurls.get(t.url)
+    if (hit && Date.now() - hit.at < 3600e3) return hit.url
+    const out = await run('yt-dlp', ['-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', t.url], { timeout: 60000 })
+    const url = out.split(/\r?\n/).map((s) => s.trim()).find(isUrl)
+    if (!url) throw new Error('no video stream')
+    if (vurls.size >= MAX_VURLS) vurls.delete(vurls.keys().next().value)
+    vurls.set(t.url, { url, at: Date.now() })
+    return url
+  }
+
+  function stopVideo() {
+    seq++; starting = false
+    if (ff) { try { ff.kill('SIGKILL') } catch (e) {} ff = null }
+    vq = []
+    if (tick) { clearInterval(tick); tick = null }
+    if (ecoTick) { clearInterval(ecoTick); ecoTick = null }
+  }
+
+  async function restartVideo() {
+    const t = S.queue[S.qi]
+    stopVideo()
+    if (!S.view.visible || !t || S.player.paused || !mpv) return
+    if (S.view.mode === 'eco') { startEcoMeter(); return }
+    const my = seq
+    let url
+    starting = true
+    try { url = await videoUrl(t) } catch (e) { log.warn('video', e.message); return }
+    finally { if (my === seq) starting = false }
+    if (my !== seq || S.view.mode === 'eco') return
+    const start = clock() + lead, size = MW * MH * 3
+    const p = spawn('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-threads', '1',
+      '-ss', start.toFixed(2), '-re', '-i', url, '-an', '-sn',
+      '-vf', `fps=${FPS},${scaleTo}`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let errText = ''
+    p.stderr.on('data', (d) => { if (errText.length < 800) errText += d })
+    p.on('error', (e) => log.warn('video', e.code === 'ENOENT' ? 'ffmpeg is not installed' : e.message))
+    p.on('close', (code) => {
+      if (code && ff === p) { log.warn('video stopped', code, errText.trim().slice(0, 300)); vurls.delete(t.url) }
+    })
+    ff = p; ffBase = start; ffN = 0; ffAt = Date.now()
+    let acc = Buffer.alloc(0)
+    p.stdout.on('data', (d) => {
+      if (ff !== p) return
+      acc = acc.length ? Buffer.concat([acc, d]) : d
+      while (acc.length >= size) {
+        const frame = Buffer.from(acc.subarray(0, size))
+        acc = acc.subarray(size)
+        vq.push({ t: ffBase + ffN / FPS, rgb: frame }); ffN++
+        if (vq.length > FPS * 3) vq.shift()
+      }
+    })
+    p.on('exit', () => { if (ff === p) ff = null })
+    tick = setInterval(() => {
+      if (my !== seq) return
+      const now = clock(), { cols, rows, mode } = S.view
+      if (mode === 'eco') { stopVideo(); startEcoMeter(); return }
+      while (vq.length > 1 && vq[1].t <= now - 0.05) vq.shift()
+      const due = []
+      while (vq.length && vq[0].t < now + 0.2) { const f = vq.shift(); if (f.t >= now - 0.15) due.push(f) }
+      meter()
+      if (due.length) {
+        if (!cols || !rows) return
+        let batch = [], bytes = 0
+        const flush = () => { if (batch.length) post('wd.frames', { cols, rows, mode, lvl, frames: batch }); batch = []; bytes = 0 }
+        shown = { t: S.queue[S.qi], rgb: due[due.length - 1].rgb }
+        for (const f of due) {
+          const out = { d: Math.max(0, Math.round((f.t - now) * 1000)), ...pack(convert(f.rgb)) }
+          const n = out.chars.length * 3 + out.colors.length
+          if (bytes + n > 180e3) flush()
+          batch.push(out); bytes += n
+        }
+        flush(); return
+      }
+      const newest = ffBase + ffN / FPS
+      if (Date.now() - ffAt > 4000 && newest < now - 1) { lead = Math.min(6, lead + 1.5); restartVideo() }
+    }, 200)
+  }
+
+  function emitStill() {
+    const { cols, rows, mode, visible } = S.view, cur = S.queue[S.qi]
+    if (mode === 'eco' || !cols || !rows || !visible) return
+    const src = shown && shown.t === cur ? shown.rgb : art && art.t === cur ? art.rgb : null
+    if (!src) return
+    post('wd.frames', { cols, rows, mode, still: true, frames: [{ d: 0, ...pack(convert(src)) }] })
+  }
+
+  async function showArt(t) {
+    art = null
+    if (!t || !t.thumb || S.view.mode === 'eco') return
+    try {
+      const rgb = await new Promise((resolve, reject) => {
+        const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', t.thumb, '-frames:v', '1', '-vf', scaleTo, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+        const chunks = []; p.stdout.on('data', (d) => chunks.push(d)); p.on('error', reject)
+        p.on('close', (c) => (c === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error('cover'))))
+      })
+      if (S.queue[S.qi] !== t || rgb.length !== MW * MH * 3) return
+      art = { t, rgb }
+      if (!ff) emitStill()
+    } catch (e) {}
+  }
+
+  function view({ cols, rows, visible }) {
+    const nc = Math.max(8, Math.min(200, cols | 0)), nr = Math.max(4, Math.min(120, rows | 0))
+    Object.assign(S.view, { cols: nc, rows: nr, visible: !!visible })
+    if (!S.view.visible) { stopVideo(); return {} }
+    if (S.view.mode === 'eco') { startEcoMeter(); return {} }
+    if (!ff) { emitStill(); if (!starting) restartVideo() }
+    return {}
+  }
+
+  function dispose() {
+    if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null }
+    shutdownMpv()
+    if (!isWin) try { fs.unlinkSync(sockPath) } catch (e) {}
+  }
+
+  const handlers = {
+    'wd.state': async () => { await ready; return snapshot() },
+    'wd.tracks': tracks, 'wd.add': add, 'wd.search': search, 'wd.addTrack': addTrack,
+    'wd.sync': sync, 'wd.create': create, 'wd.rename': rename, 'wd.delete': del,
+    'wd.removeTrack': removeTrack, 'wd.copy': copy, 'wd.moveTape': moveTape,
+    'wd.play': play, 'wd.toggle': toggle, 'wd.next': () => next(false), 'wd.prev': prev,
+    'wd.jump': ({ index }) => load(index).then(() => ({})),
+    'wd.recheck': checkTools,
+    'wd.seek': seek, 'wd.volume': volume, 'wd.mute': mute, 'wd.speed': speed, 'wd.sleep': sleep,
+    'wd.opt': opt, 'wd.stop': stop, 'wd.view': view,
+  }
+  return { handlers, dispose, state: S, ready }
+}
