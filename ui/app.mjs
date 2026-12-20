@@ -28,15 +28,6 @@ const bridge = orca
       return { request, on }
     })()
 
-async function openExternalUrl(url) {
-  try {
-    if (orca && orca.shell) return (await orca.shell.openExternal(url)).opened
-    if (orca && orca.host) return (await orca.host.call('shell.openExternal', { url })).opened
-    window.open(url, '_blank', 'noopener')
-    return true
-  } catch (e) { return false }
-}
-
 // ------------------------------------------------------------------ icons (Lucide-style)
 const I = {
   play: html`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4.8v14.4a1 1 0 0 0 1.5.86l12-7.2a1 1 0 0 0 0-1.72l-12-7.2A1 1 0 0 0 6 4.8Z"/></svg>`,
@@ -282,10 +273,7 @@ function App() {
   const [searchRes, setSearchRes] = useState(null)
   const [searchKind, setSearchKind] = useState('songs')
   const [authOpen, setAuthOpen] = useState(false)
-  const [authTab, setAuthTab] = useState('oauth')
-  const [oauthCid, setOauthCid] = useState('')
-  const [oauthSec, setOauthSec] = useState('')
-  const [myPlaylists, setMyPlaylists] = useState(null)
+  const [authTab, setAuthTab] = useState('browser')
   const [authBrowser, setAuthBrowser] = useState('chrome')
   const [authCookies, setAuthCookies] = useState('')
   const [sel, setSel] = useState(0)
@@ -310,12 +298,10 @@ function App() {
     bridge.request('wd.state').then((x) => {
       setS(x); setStamp(Date.now())
       if (x && x.cover) setCover(x.cover)
-      if (x && x.oauthClientId) setOauthCid(x.oauthClientId)
     }).catch((e) => say(clean(e), true))
     const off = bridge.on('wd.state', (x) => {
       setS(x); setStamp(Date.now())
       if (x && x.cover !== undefined) setCover(x.cover)
-      if (x && x.oauthClientId) setOauthCid((prev) => prev || x.oauthClientId)
     })
     const offC = bridge.on('wd.cover', (c) => setCover(c ? c.dataUrl : null))
     const offN = bridge.on('wd.note', (x) => x && say(x.text, !!x.bad))
@@ -369,22 +355,7 @@ function App() {
     }
   }
 
-  const startGoogleOAuth = async (e) => {
-    e && e.preventDefault()
-    const r = await call('wd.oauthStart', { clientId: oauthCid, clientSecret: oauthSec })
-    if (r && r.authUrl) {
-      setOauthSec('')
-      const opened = await openExternalUrl(r.authUrl)
-      say(opened ? 'Finish signing in with Google in your browser…' : 'Open the Google sign-in link in your browser')
-    }
-  }
-
-  const loadMyPlaylists = async () => {
-    const r = await call('wd.listMyPlaylists', {})
-    if (r && r.playlists) setMyPlaylists(r.playlists)
-  }
-
-  const connectFallback = async (e) => {
+  const connectAccount = async (e) => {
     e && e.preventDefault()
     const payload = authTab === 'browser'
       ? { kind: 'browser', browser: authBrowser }
@@ -619,56 +590,31 @@ function App() {
 
       ${authOpen && html`<div class="panel-body" style="border-top:1px solid var(--line)">
         ${s && s.auth ? html`
-          <p>Signed in via <b>${s.auth.label}</b>${s.auth.kind === 'oauth' ? ' (Google OAuth)' : ''}.</p>
+          <p>Signed in via <b>${s.auth.label}</b>. Private playlists & YouTube Music library are unlocked.</p>
           <div class="btn-row">
-            ${s.auth.kind === 'oauth' && html`<button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${loadMyPlaylists}>My Playlists</button>`}
             <button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${() => syncLib('lm')}>Liked Music</button>
             <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('ll')}>Liked Videos</button>
-            ${s.auth.kind !== 'oauth' && html`<button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('wl')}>Watch Later</button>`}
-            ${s.auth.kind !== 'oauth' && html`<button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('history')}>History</button>`}
-            <button class="chip-btn danger" disabled=${!!(s && s.busy)} onClick=${async () => { setMyPlaylists(null); await call('wd.authDisconnect') }}>Sign out</button>
+            <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('wl')}>Watch Later</button>
+            <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('history')}>History</button>
+            <button class="chip-btn danger" disabled=${!!(s && s.busy)} onClick=${() => call('wd.authDisconnect')}>Sign out</button>
           </div>
-          ${myPlaylists && html`<div class="rows oauth-scroll">
-            ${!myPlaylists.length ? html`<div class="empty">No playlists found on this account</div>` : myPlaylists.map((pl) => html`<div key=${pl.id} class="row" onClick=${async () => { const r = await call('wd.importOAuthPlaylist', { playlistId: pl.id, title: pl.title, playNow: false }); if (r && r.tape) setOpenId(r.tape) }}>
-              <span class="ico">${I.list}</span>
-              <div class="main"><div class="nm">${pl.title}</div><div class="meta">${pl.count} tracks · ${pl.privacy}</div></div>
-              <span class="acts"><button class="icon-btn" onClick=${async (e) => { e.stopPropagation(); const r = await call('wd.importOAuthPlaylist', { playlistId: pl.id, title: pl.title, playNow: true }); if (r && r.tape) setOpenId(r.tape) }} title="Import & play">${I.play}</button></span>
-              <span class="chev">›</span>
-            </div>`)}
-          </div>`}
         ` : html`
           <div class="btn-row">
             <span class="seg">
-              ${[['oauth', 'Google OAuth'], ['browser', 'Browser'], ['text', 'cookies.txt']].map(([k, lbl]) => html`<button class=${authTab === k ? 'on' : ''} onClick=${() => setAuthTab(k)}>${lbl}</button>`)}
+              ${[['browser', 'Browser'], ['text', 'cookies.txt']].map(([k, lbl]) => html`<button class=${authTab === k ? 'on' : ''} onClick=${() => setAuthTab(k)}>${lbl}</button>`)}
             </span>
           </div>
 
-          ${authTab === 'oauth' && html`<form onSubmit=${startGoogleOAuth} class="panel-body" style="padding:0">
-            <ol class="steps-list">
-              <li>Enable <b>YouTube Data API v3</b> in Google Cloud & create an OAuth <b>Desktop app</b> client (<button type="button" class="lnk" onClick=${() => openExternalUrl('https://console.cloud.google.com/apis/credentials')}>open console</button>).</li>
-              <li>Paste Client ID & Client Secret once (stored encrypted in OS keyring).</li>
-              <li>Click <b>Sign in with Google</b> to sync Liked Music & all private playlists.</li>
-            </ol>
-            <div class="field-lbl">Google OAuth Client ID</div>
-            <input type="text" value=${oauthCid} onInput=${(e) => setOauthCid(e.currentTarget.value)} placeholder="xxxx.apps.googleusercontent.com" spellcheck="false" />
-            <div class="field-lbl">Client Secret (Desktop app)</div>
-            <input type="password" value=${oauthSec} onInput=${(e) => setOauthSec(e.currentTarget.value)} placeholder="GOCSPX-…" spellcheck="false" />
-            <div class="btn-row">
-              <button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy) || !oauthCid.trim()}>${s && s.oauthPending ? 'Waiting for Google…' : 'Sign in with Google'}</button>
-              ${s && s.oauthPending && html`<button type="button" class="chip-btn" onClick=${() => call('wd.oauthCancel')}>Cancel</button>`}
-            </div>
-          </form>`}
-
-          ${authTab === 'browser' && html`<form onSubmit=${connectFallback} class="panel-body" style="padding:0">
-            <p>Takes a one-time encrypted cookie snapshot from your browser so reopening Chrome/Edge later won't lock playback. Close Chrome/Edge once before clicking Connect (Firefox needs no close).</p>
+          ${authTab === 'browser' && html`<form onSubmit=${connectAccount} class="panel-body" style="padding:0">
+            <p>Snapshots only your YouTube/Google cookies once (encrypted in OS keyring), so reopening Chrome/Edge later won't lock playback. Close Chrome/Edge once before connecting (Firefox needs no close).</p>
             <div class="btn-row">
               ${['chrome', 'edge', 'firefox', 'brave', 'vivaldi', 'opera'].map((b) => html`<button type="button" class=${'chip-btn' + (authBrowser === b ? ' on' : '')} onClick=${() => setAuthBrowser(b)}>${b}</button>`)}
             </div>
             <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy)}>Snapshot ${authBrowser} & connect</button></div>
           </form>`}
 
-          ${authTab === 'text' && html`<form onSubmit=${connectFallback} class="panel-body" style="padding:0">
-            <p>Export Netscape <b>cookies.txt</b> from <b>music.youtube.com</b> and paste below (stored encrypted in OS keyring).</p>
+          ${authTab === 'text' && html`<form onSubmit=${connectAccount} class="panel-body" style="padding:0">
+            <p>Export Netscape <b>cookies.txt</b> from <b>music.youtube.com</b> and paste below (filtered to YouTube/Google only & encrypted in OS keyring).</p>
             <textarea rows="4" value=${authCookies} onInput=${(e) => setAuthCookies(e.currentTarget.value)} placeholder="# Netscape HTTP Cookie File…" spellcheck="false"></textarea>
             <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy) || !authCookies.trim()}>Connect & verify</button></div>
           </form>`}

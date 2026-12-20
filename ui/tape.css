@@ -192,15 +192,6 @@ button:disabled { opacity: .35; cursor: default; }
 .track-scroll::-webkit-scrollbar-track { background: transparent; }
 .track-scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 16%, transparent); border-radius: 99px; }
 .track-scroll::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 28%, transparent); }
-.oauth-scroll { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; }
-.panel-body input[type="password"] {
-  width: 100%; font: 11px/1.45 var(--mono); color: var(--fg); background: var(--screen);
-  border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; outline: 0;
-}
-.panel-body input[type="password"]:focus { border-color: var(--acc); }
-.field-lbl { font-size: 11px; color: var(--dim); margin-bottom: -4px; }
-.steps-list { margin: 0; padding-left: 16px; font-size: 11px; color: var(--dim); line-height: 1.55; }
-.steps-list b { color: var(--fg); font-weight: 500; }
 .row {
   display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
   padding: 7px 12px; cursor: pointer; transition: background .1s;

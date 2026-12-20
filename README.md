@@ -16,8 +16,7 @@ Derived from [ICEQ-JO/tape-orca](https://github.com/ICEQ-JO/tape-orca) (MIT), re
   - Reduced `mpv` demuxer cache (`3MiB / 512KiB`) and disabled subtitles (`--no-sub`).
 - **Built-in Search (`Songs | Playlists | YT Music`)**: search tracks, import full playlists, or query YouTube Music directly inside the panel.
 - **YouTube Music Account Sign-In**:
-  - **Google OAuth 2.0** (Desktop app PKCE + localhost callback) — sign in with Google in your browser to browse & sync **all your YouTube / YouTube Music playlists** (including private playlists) and **Liked Music** via YouTube Data API v3.
-  - **Browser cookie snapshot** & **encrypted `cookies.txt`** fallback (snapshots cookies once into OS keyring so reopening Chrome/Edge on Windows never locks playback).
+  - **Browser cookie snapshot** & **encrypted `cookies.txt`**: filters strictly to YouTube/Google domains (~2–5 KB) and stores encrypted in your OS keyring, unlocking **Liked Music (`LM`)**, **Liked Videos (`LL`)**, **Watch Later (`WL`)**, **Listening History**, and private playlists without Chrome locking playback.
 - **Playback Controls**: speed (`0.75x`–`2x`), mute (`m`), sleep timer (`15m`–`60m`), shuffle, loop, and live track filter (`f`).
 
 ## Install

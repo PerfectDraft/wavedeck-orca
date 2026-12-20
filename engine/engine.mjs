@@ -3,12 +3,10 @@
 //   cover  -> crisp native thumbnail preview fetched via Node fetch (0 MB ffmpeg)
 //   eco    -> zero-ffmpeg reactive spectrum mode (0 MB video)
 //   video  -> optional ffmpeg 160x90 @ 12fps decoder
-//   oauth  -> Google OAuth 2.0 (PKCE + loopback callback) for YouTube Data API v3 playlists & Liked Music
+//   auth   -> encrypted YouTube/Google cookie snapshot (browser or cookies.txt)
 //   search -> built-in Songs, Playlists & YouTube Music search via yt-dlp
 
 import { spawn } from 'node:child_process'
-import crypto from 'node:crypto'
-import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -87,10 +85,10 @@ function run(cmd, args, { timeout = 60000 } = {}) {
 function friendly(err) {
   const full = err || ''
   if (/dpapi|could not copy chrome cookie|cookie database|failed to decrypt|cannot find.*cookies/i.test(full)) {
-    return 'Browser locked its cookies (common on Chrome/Edge on Windows). Use Google OAuth, Firefox, or cookies.txt'
+    return 'Browser locked its cookies (Chrome/Edge on Windows). Close browser once for snapshot, use Firefox, or paste cookies.txt'
   }
   const e = full.trim().split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || full.trim().split(/\r?\n/).pop() || 'failed'
-  if (/private/i.test(e)) return 'that playlist or video is private. Sign in via Google OAuth or set it to Unlisted'
+  if (/private/i.test(e)) return 'that playlist or video is private. Sign in via YouTube Music Account or set it to Unlisted'
   if (/does not exist|not found|unavailable/i.test(e)) return 'YouTube says that link is unavailable'
   if (/sign in|age|login|cookies/i.test(e)) return 'YouTube requires sign-in — connect your account in YouTube Music Account'
   if (/unsupported url/i.test(e)) return 'that link is not something WaveDeck can play'
@@ -119,7 +117,6 @@ const trackFrom = (e) => ({
   thumb: thumbOf(e),
 })
 
-const b64url = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const YT_COOKIE_DOMAIN = /(^|\.)(youtube\.com|google\.com|youtu\.be|ytimg\.com|googleusercontent\.com)$/i
 const KEY_COOKIE_NAMES = /^(SAPISID|APISID|HSID|SSID|SID|SIDCC|LOGIN_INFO|PREF|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|YSC|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSIDTS|__Secure-3PSIDTS|__Secure-1PSIDCC|__Secure-3PSIDCC|__Secure-YEC|SOCS|CONSENT)$/
 
@@ -159,8 +156,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     player: { title: null, channel: null, pos: 0, dur: 0, paused: true, vol: 70, muted: false, speed: 1, loading: false, error: null, mpvAlive: false },
     view: { cols: 0, rows: 0, visible: false, color: true, mode: 'cover' },
     auth: null,
-    oauthClientId: '',
-    oauthPending: false,
     sleepUntil: null,
     busy: null,
     missing: [],
@@ -169,13 +164,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   // ---------------------------------------------------------------- YouTube Music auth helpers
   const tempCookiePath = path.join(os.tmpdir(), `wavedeck-cookies-${process.pid}.txt`)
   let hasTempCookie = false
-  let oauthServer = null, oauthTimeout = null
-
-  function stopOAuthServer() {
-    if (oauthTimeout) { clearTimeout(oauthTimeout); oauthTimeout = null }
-    if (oauthServer) { try { oauthServer.close() } catch (e) {} oauthServer = null }
-    if (S.oauthPending) { S.oauthPending = false; pub() }
-  }
 
   function clearTempCookie() {
     if (hasTempCookie || fs.existsSync(tempCookiePath)) {
@@ -189,98 +177,18 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     return tempCookiePath
   }
   function ytdlAuthArgs(cfg = S.auth) {
-    if (!cfg || cfg.kind === 'oauth') return []
+    if (!cfg) return []
     if (cfg.kind === 'file' && cfg.filePath) return ['--cookies', cfg.filePath]
     if ((cfg.kind === 'text' || cfg.kind === 'browser') && hasTempCookie) return ['--cookies', tempCookiePath]
     if (cfg.kind === 'browser' && BROWSERS.includes(cfg.browser)) return ['--cookies-from-browser', cfg.browser]
     return []
   }
   function mpvAuthArgs(cfg = S.auth) {
-    if (!cfg || cfg.kind === 'oauth' || mpvNoAuth) return []
+    if (!cfg || mpvNoAuth) return []
     if (cfg.kind === 'file' && cfg.filePath) return ['--ytdl-raw-options-append=cookies=' + cfg.filePath.replace(/\\/g, '/')]
     if ((cfg.kind === 'text' || cfg.kind === 'browser') && hasTempCookie) return ['--ytdl-raw-options-append=cookies=' + tempCookiePath.replace(/\\/g, '/')]
-    // Never pass live --cookies-from-browser to mpv on Windows/desktop (open browser locks DB and breaks all public songs)
+    // Never pass live --cookies-from-browser to mpv (open browser locks DB and breaks all public songs)
     return []
-  }
-
-  async function readOAuthSecret() {
-    if (!secrets) return null
-    try {
-      const raw = await secrets.get('ytm.oauth')
-      return raw ? JSON.parse(raw) : null
-    } catch (e) { return null }
-  }
-  async function writeOAuthSecret(obj) {
-    if (!secrets) throw new Error('encrypted secret storage is unavailable')
-    await secrets.set('ytm.oauth', JSON.stringify(obj))
-  }
-
-  async function getOAuthAccessToken() {
-    const data = await readOAuthSecret()
-    if (!data || !data.refreshToken) throw new Error('Google OAuth session expired — please sign in again')
-    if (data.accessToken && data.expiresAt && Date.now() < data.expiresAt - 60e3) return data.accessToken
-    const params = new URLSearchParams({
-      client_id: data.clientId,
-      grant_type: 'refresh_token',
-      refresh_token: data.refreshToken,
-    })
-    if (data.clientSecret) params.set('client_secret', data.clientSecret)
-    const res = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    })
-    const j = await res.json().catch(() => ({}))
-    if (!res.ok || !j.access_token) throw new Error(j.error_description || j.error || 'failed to refresh Google token')
-    data.accessToken = j.access_token
-    data.expiresAt = Date.now() + (j.expires_in || 3600) * 1000
-    await writeOAuthSecret(data)
-    return data.accessToken
-  }
-
-  async function ytApi(endpoint, query = {}) {
-    const token = await getOAuthAccessToken()
-    const u = new URL(`https://www.googleapis.com/youtube/v3/${endpoint}`)
-    for (const [k, v] of Object.entries(query)) if (v != null) u.searchParams.set(k, String(v))
-    const res = await fetch(u.toString(), { headers: { authorization: `Bearer ${token}` } })
-    const j = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      const msg = (j.error && j.error.message) || `YouTube API error (${res.status})`
-      throw new Error(msg)
-    }
-    return j
-  }
-
-  async function fetchApiPlaylistTracks(playlistId, maxItems = 200) {
-    const tracks = []
-    let pageToken = null
-    while (tracks.length < maxItems) {
-      const d = await ytApi('playlistItems', {
-        part: 'snippet,contentDetails',
-        playlistId,
-        maxResults: Math.min(50, maxItems - tracks.length),
-        pageToken,
-      })
-      for (const it of d.items || []) {
-        const sn = it.snippet || {}
-        const vid = (it.contentDetails && it.contentDetails.videoId) || (sn.resourceId && sn.resourceId.videoId)
-        if (!vid || sn.title === 'Deleted video' || sn.title === 'Private video') continue
-        const thumbs = sn.thumbnails || {}
-        const th = (thumbs.maxres || thumbs.standard || thumbs.high || thumbs.medium || thumbs.default || {}).url
-          || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
-        tracks.push({
-          id: vid,
-          url: `https://www.youtube.com/watch?v=${vid}`,
-          title: sn.title || 'untitled',
-          duration: null,
-          channel: sn.videoOwnerChannelTitle || sn.channelTitle || null,
-          thumb: th,
-        })
-      }
-      pageToken = d.nextPageToken || null
-      if (!pageToken) break
-    }
-    return tracks
   }
 
   async function checkTools() {
@@ -297,7 +205,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   const save = () => store.set('wavedeck.v1', {
     tapes: S.tapes, vol: S.player.vol, muted: S.player.muted, speed: S.player.speed,
     shuffle: S.shuffle, repeat: S.repeat, color: S.view.color, mode: S.view.mode,
-    auth: S.auth, oauthClientId: S.oauthClientId,
+    auth: S.auth,
   }).catch((e) => log.warn('save failed', e.message))
 
   const ensureSingles = () => {
@@ -316,12 +224,8 @@ export function createEngine({ post, store, secrets = null, log = console }) {
         S.repeat = !!d.repeat
         S.view.color = d.color ?? true
         S.view.mode = MODES.includes(d.mode) ? d.mode : 'cover'
-        S.oauthClientId = d.oauthClientId || ''
         if (d.auth && d.auth.kind) {
-          if (d.auth.kind === 'oauth') {
-            const oa = await readOAuthSecret()
-            if (oa && oa.refreshToken) S.auth = d.auth
-          } else if (d.auth.kind === 'text' && secrets) {
+          if (d.auth.kind === 'text' && secrets) {
             const raw = await secrets.get('ytm.cookies').catch(() => null)
             if (raw) { writeTempCookie(raw); S.auth = d.auth }
           } else if (d.auth.kind === 'file' && d.auth.filePath && fs.existsSync(d.auth.filePath)) {
@@ -396,9 +300,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       deckName: activeDeck ? activeDeck.name : null,
       hasNext: S.qi >= 0 && (S.qi + 1 < S.queue.length || S.repeat), hasPrev: S.qi >= 0,
       shuffle: S.shuffle, repeat: S.repeat, player: S.player, color: S.view.color, mode: S.view.mode,
-      auth: S.auth ? { kind: S.auth.kind, label: S.auth.label, channel: S.auth.channel || null, connectedAt: S.auth.connectedAt || null } : null,
-      oauthClientId: S.oauthClientId,
-      oauthPending: S.oauthPending,
+      auth: S.auth ? { kind: S.auth.kind, label: S.auth.label, connectedAt: S.auth.connectedAt || null } : null,
       sleepUntil: S.sleepUntil, busy: S.busy, missing: S.missing, install: installHint(S.missing),
     }
   }
@@ -595,144 +497,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     return { message: `Sleep timer set for ${m} min` }
   }
 
-  // ---------------------------------------------------------------- Google OAuth 2.0 + cookie fallback
-  async function oauthStart({ clientId, clientSecret }) {
-    const cid = String(clientId || S.oauthClientId || '').trim()
-    const existingSecret = await readOAuthSecret()
-    const csec = String(clientSecret || (existingSecret && existingSecret.clientSecret) || '').trim()
-    if (!cid) throw new Error('Enter your Google OAuth Client ID first (Desktop app)')
-    S.oauthClientId = cid
-    save()
-
-    stopOAuthServer()
-    const verifier = b64url(crypto.randomBytes(32))
-    const challenge = b64url(crypto.createHash('sha256').update(verifier).digest())
-    const state = b64url(crypto.randomBytes(16))
-
-    const port = await new Promise((resolve, reject) => {
-      const srv = http.createServer(async (req, res) => {
-        const u = new URL(req.url, 'http://127.0.0.1')
-        if (u.pathname !== '/callback') { res.writeHead(404); res.end('Not found'); return }
-        const gotState = u.searchParams.get('state')
-        const code = u.searchParams.get('code')
-        const err = u.searchParams.get('error')
-        const page = (ok, msg) => `<!doctype html><html><head><meta charset="utf-8"><title>WaveDeck</title>
-          <style>body{margin:0;height:100vh;display:grid;place-items:center;background:#181816;color:#e8e4dc;font:14px/1.5 "Segoe UI",system-ui,sans-serif}
-          .c{background:#22211e;border:1px solid #35342f;border-radius:12px;padding:24px 28px;max-width:420px;text-align:center}
-          h2{margin:0 0 8px;font-size:17px;color:${ok ? '#5ec27e' : '#e87467'}}p{margin:0;color:#9c988f;font-size:13px}</style></head>
-          <body><div class="c"><h2>${ok ? 'Connected to WaveDeck' : 'Sign-in failed'}</h2><p>${msg}</p></div></body></html>`
-
-        if (err || !code || gotState !== state) {
-          res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
-          res.end(page(false, err || 'Invalid OAuth callback. Please try again from Orca.'))
-          stopOAuthServer()
-          post('wd.note', { text: 'Google sign-in cancelled or failed', bad: true })
-          return
-        }
-
-        try {
-          const redirectUri = `http://127.0.0.1:${port}/callback`
-          const params = new URLSearchParams({
-            client_id: cid,
-            code,
-            code_verifier: verifier,
-            grant_type: 'authorization_code',
-            redirect_uri: redirectUri,
-          })
-          if (csec) params.set('client_secret', csec)
-          const tokRes = await fetch('https://oauth2.googleapis.com/token', {
-            method: 'POST',
-            headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: params.toString(),
-          })
-          const tok = await tokRes.json().catch(() => ({}))
-          if (!tokRes.ok || !tok.access_token) throw new Error(tok.error_description || tok.error || 'Token exchange failed')
-
-          await writeOAuthSecret({
-            clientId: cid,
-            clientSecret: csec || '',
-            accessToken: tok.access_token,
-            refreshToken: tok.refresh_token || (existingSecret && existingSecret.refreshToken) || '',
-            expiresAt: Date.now() + (tok.expires_in || 3600) * 1000,
-          })
-
-          let channelName = 'Google Account'
-          try {
-            const ch = await ytApi('channels', { part: 'snippet', mine: 'true' })
-            const first = ch.items && ch.items[0] && ch.items[0].snippet
-            if (first && first.title) channelName = first.title
-          } catch (e) {}
-
-          S.auth = { kind: 'oauth', label: channelName, channel: channelName, connectedAt: Date.now() }
-          save()
-          stopOAuthServer()
-          pub()
-          post('wd.note', { text: `Signed in to YouTube Music as ${channelName}` })
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-          res.end(page(true, `Signed in as ${channelName}. You can close this tab and return to Orca.`))
-        } catch (e) {
-          stopOAuthServer()
-          post('wd.note', { text: e.message || 'Google sign-in failed', bad: true })
-          res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' })
-          res.end(page(false, e.message || 'Token exchange failed.'))
-        }
-      })
-      srv.on('error', reject)
-      srv.listen(0, '127.0.0.1', () => { oauthServer = srv; resolve(srv.address().port) })
-    })
-
-    S.oauthPending = true; pub()
-    oauthTimeout = setTimeout(() => { stopOAuthServer() }, 5 * 60e3)
-
-    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth')
-    authUrl.searchParams.set('client_id', cid)
-    authUrl.searchParams.set('redirect_uri', `http://127.0.0.1:${port}/callback`)
-    authUrl.searchParams.set('response_type', 'code')
-    authUrl.searchParams.set('scope', 'https://www.googleapis.com/auth/youtube.readonly')
-    authUrl.searchParams.set('access_type', 'offline')
-    authUrl.searchParams.set('prompt', 'consent')
-    authUrl.searchParams.set('code_challenge', challenge)
-    authUrl.searchParams.set('code_challenge_method', 'S256')
-    authUrl.searchParams.set('state', state)
-
-    return { authUrl: authUrl.toString() }
-  }
-
-  async function listMyPlaylists() {
-    if (!S.auth || S.auth.kind !== 'oauth') throw new Error('Sign in with Google OAuth to browse your YouTube playlists')
-    S.busy = { what: 'loading your playlists', url: 'youtube' }; pub()
-    try {
-      const d = await ytApi('playlists', { part: 'snippet,contentDetails,status', mine: 'true', maxResults: 50 })
-      const playlists = (d.items || []).map((p) => ({
-        id: p.id,
-        title: (p.snippet && p.snippet.title) || 'Untitled playlist',
-        count: (p.contentDetails && p.contentDetails.itemCount) || 0,
-        privacy: (p.status && p.status.privacyStatus) || 'public',
-      }))
-      return { playlists }
-    } finally { S.busy = null; pub() }
-  }
-
-  async function importOAuthPlaylist({ playlistId, title, playNow }) {
-    if (!S.auth || S.auth.kind !== 'oauth') throw new Error('Sign in with Google OAuth first')
-    S.busy = { what: `syncing ${title || 'playlist'}`, url: playlistId }; pub()
-    try {
-      const tracks = await fetchApiPlaylistTracks(playlistId, 200)
-      const url = `https://www.youtube.com/playlist?list=${playlistId}`
-      const existing = S.tapes.find((t) => t.apiPlaylistId === playlistId || t.url === url)
-      if (existing) {
-        existing.tracks = tracks; existing.syncedAt = Date.now(); existing.apiPlaylistId = playlistId
-        save(); pub()
-        if (playNow && tracks.length) await play({ id: existing.id })
-        return { tape: existing.id, message: `Synced “${existing.name}”: ${tracks.length} tracks` }
-      }
-      const t = { id: uid(), name: title || 'YouTube playlist', kind: 'youtube', url, apiPlaylistId: playlistId, syncedAt: Date.now(), tracks }
-      S.tapes.unshift(t); save(); pub()
-      if (playNow && tracks.length) await play({ id: t.id })
-      return { tape: t.id, message: `Imported “${t.name}” (${tracks.length} tracks)` }
-    } finally { S.busy = null; pub() }
-  }
-
+  // ---------------------------------------------------------------- YouTube Music cookie auth & library
   async function authConnect({ kind, browser, filePath, cookiesText }) {
     let candidate = null, wroteTemp = false
     if (kind === 'browser') {
@@ -796,13 +561,9 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   }
 
   async function authDisconnect() {
-    stopOAuthServer()
     S.auth = null
     clearTempCookie()
-    if (secrets) {
-      await secrets.delete('ytm.cookies').catch(() => {})
-      await secrets.delete('ytm.oauth').catch(() => {})
-    }
+    if (secrets) await secrets.delete('ytm.cookies').catch(() => {})
     save(); pub()
     if (mpv) shutdownMpv()
     return { message: 'Signed out' }
@@ -810,14 +571,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
 
   async function syncLibrary({ which }) {
     if (!S.auth) throw new Error('Sign in to YouTube Music first')
-    if (S.auth.kind === 'oauth') {
-      if (which === 'lm') {
-        try { return await importOAuthPlaylist({ playlistId: 'LM', title: 'YTM · Liked Music', playNow: false }) }
-        catch (e) { return await importOAuthPlaylist({ playlistId: 'LL', title: 'YouTube · Liked', playNow: false }) }
-      }
-      if (which === 'll') return await importOAuthPlaylist({ playlistId: 'LL', title: 'YouTube · Liked', playNow: false })
-      throw new Error('Watch Later / History are restricted by Google API — use cookies.txt for those')
-    }
     const map = {
       lm: { url: 'https://music.youtube.com/playlist?list=LM', name: 'YTM · Liked Music', limit: 200 },
       ll: { url: 'https://www.youtube.com/playlist?list=LL', name: 'YouTube · Liked', limit: 200 },
@@ -932,9 +685,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   async function sync({ id }) {
     const t = tape(id)
     if (t.kind !== 'youtube') throw new Error('only YouTube playlists can be synced')
-    if (t.apiPlaylistId && S.auth && S.auth.kind === 'oauth') {
-      return importOAuthPlaylist({ playlistId: t.apiPlaylistId, title: t.name, playNow: false })
-    }
     S.busy = { what: 'syncing ' + t.name, url: t.url }; pub()
     try {
       const limitArgs = /feed\/history/.test(t.url) ? ['--playlist-end', '50'] : []
@@ -1230,7 +980,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   }
 
   function dispose() {
-    stopOAuthServer()
     if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null }
     shutdownMpv()
     clearTempCookie()
@@ -1240,8 +989,6 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   const handlers = {
     'wd.state': async () => { await ready; return snapshot() },
     'wd.tracks': tracks, 'wd.add': add, 'wd.search': search, 'wd.addTrack': addTrack, 'wd.importPlaylist': importPlaylist,
-    'wd.oauthStart': oauthStart, 'wd.oauthCancel': () => { stopOAuthServer(); return {} },
-    'wd.listMyPlaylists': listMyPlaylists, 'wd.importOAuthPlaylist': importOAuthPlaylist,
     'wd.authConnect': authConnect, 'wd.authDisconnect': authDisconnect, 'wd.syncLibrary': syncLibrary,
     'wd.sync': sync, 'wd.create': create, 'wd.rename': rename, 'wd.delete': del,
     'wd.removeTrack': removeTrack, 'wd.copy': copy,
