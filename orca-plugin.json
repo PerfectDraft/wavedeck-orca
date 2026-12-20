@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "wavedeck",
   "name": "WaveDeck",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "Low-RAM YouTube & YouTube Music player in your Orca sidebar. Cover thumbnail preview, Eco mode, live video, song & playlist search, YouTube Music cookie snapshot sign-in, speed, mute, and sleep timer.",
   "author": {
     "name": "PerfectDraft",

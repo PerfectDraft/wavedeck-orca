@@ -276,6 +276,7 @@ function App() {
   const [authTab, setAuthTab] = useState('browser')
   const [authBrowser, setAuthBrowser] = useState('chrome')
   const [authCookies, setAuthCookies] = useState('')
+  const [myPlaylists, setMyPlaylists] = useState(null)
   const [sel, setSel] = useState(0)
   const [naming, setNaming] = useState(null)
   const [confirmDel, setConfirmDel] = useState(false)
@@ -367,6 +368,21 @@ function App() {
   const syncLib = async (which) => {
     const r = await call('wd.syncLibrary', { which })
     if (r && r.tape) setOpenId(r.tape)
+  }
+
+  const loadMyPlaylists = async () => {
+    const r = await call('wd.listMyPlaylists', {})
+    if (r && r.playlists) setMyPlaylists(r.playlists)
+  }
+
+  const importAllPlaylists = async () => {
+    if (!myPlaylists || !myPlaylists.length) return
+    let count = 0
+    for (const pl of myPlaylists) {
+      const r = await call('wd.importPlaylist', { url: pl.url, playNow: false })
+      if (r && r.tape) count++
+    }
+    say(`Imported ${count} playlists to Library`)
   }
 
   const cycleSleep = () => {
@@ -592,12 +608,27 @@ function App() {
         ${s && s.auth ? html`
           <p>Signed in via <b>${s.auth.label}</b>. Private playlists & YouTube Music library are unlocked.</p>
           <div class="btn-row">
+            <button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${loadMyPlaylists}>My Playlists</button>
             <button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${() => syncLib('lm')}>Liked Music</button>
             <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('ll')}>Liked Videos</button>
             <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('wl')}>Watch Later</button>
             <button class="chip-btn" disabled=${!!(s && s.busy)} onClick=${() => syncLib('history')}>History</button>
-            <button class="chip-btn danger" disabled=${!!(s && s.busy)} onClick=${() => call('wd.authDisconnect')}>Sign out</button>
+            <button class="chip-btn danger" disabled=${!!(s && s.busy)} onClick=${async () => { setMyPlaylists(null); await call('wd.authDisconnect') }}>Sign out</button>
           </div>
+          ${myPlaylists && html`<div style="margin-top:4px;display:flex;flex-direction:column;gap:6px">
+            <div class="btn-row" style="justify-content:space-between">
+              <span class="num">${myPlaylists.length} playlists found</span>
+              ${myPlaylists.length > 0 && html`<button class="chip-btn pri" disabled=${!!(s && s.busy)} onClick=${importAllPlaylists}>Import all</button>`}
+            </div>
+            <div class="rows track-scroll" style="max-height:220px;border:1px solid var(--line);border-radius:7px">
+              ${!myPlaylists.length ? html`<div class="empty">No playlists found on this account</div>` : myPlaylists.map((pl) => html`<div key=${pl.id} class="row" onClick=${async () => { const r = await call('wd.importPlaylist', { url: pl.url, playNow: false }); if (r && r.tape) setOpenId(r.tape) }}>
+                <span class="ico">${I.list}</span>
+                <div class="main"><div class="nm">${pl.title}</div>${pl.sub && html`<div class="meta">${pl.sub}</div>`}</div>
+                <span class="acts"><button class="icon-btn" onClick=${async (e) => { e.stopPropagation(); const r = await call('wd.importPlaylist', { url: pl.url, playNow: true }); if (r && r.tape) setOpenId(r.tape) }} title="Import & play">${I.play}</button></span>
+                <span class="chev">›</span>
+              </div>`)}
+            </div>
+          </div>`}
         ` : html`
           <div class="btn-row">
             <span class="seg">
@@ -606,7 +637,7 @@ function App() {
           </div>
 
           ${authTab === 'browser' && html`<form onSubmit=${connectAccount} class="panel-body" style="padding:0">
-            <p>Snapshots only your YouTube/Google cookies once (encrypted in OS keyring), so reopening Chrome/Edge later won't lock playback. Close Chrome/Edge once before connecting (Firefox needs no close).</p>
+            <p>Snapshots only YouTube/Google cookies once (encrypted in OS keyring). Close Chrome/Edge once before connecting. <b>Tip:</b> Chrome rotates cookies when reopened — for permanent sign-in, use <b>cookies.txt</b> exported from an Incognito window (then close Incognito).</p>
             <div class="btn-row">
               ${['chrome', 'edge', 'firefox', 'brave', 'vivaldi', 'opera'].map((b) => html`<button type="button" class=${'chip-btn' + (authBrowser === b ? ' on' : '')} onClick=${() => setAuthBrowser(b)}>${b}</button>`)}
             </div>
@@ -614,7 +645,7 @@ function App() {
           </form>`}
 
           ${authTab === 'text' && html`<form onSubmit=${connectAccount} class="panel-body" style="padding:0">
-            <p>Export Netscape <b>cookies.txt</b> from <b>music.youtube.com</b> and paste below (filtered to YouTube/Google only & encrypted in OS keyring).</p>
+            <p>Open a <b>Chrome Incognito</b> tab → sign in to <b>music.youtube.com</b> → export <b>cookies.txt</b> → close Incognito & paste below (never rotated by Chrome!).</p>
             <textarea rows="4" value=${authCookies} onInput=${(e) => setAuthCookies(e.currentTarget.value)} placeholder="# Netscape HTTP Cookie File…" spellcheck="false"></textarea>
             <div class="btn-row"><button type="submit" class="chip-btn pri" disabled=${!!(s && s.busy) || !authCookies.trim()}>Connect & verify</button></div>
           </form>`}

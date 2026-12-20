@@ -7,6 +7,7 @@
 //   search -> built-in Songs, Playlists & YouTube Music search via yt-dlp
 
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -132,10 +133,14 @@ function filterYouTubeCookies(raw) {
     const cols = body.split('\t')
     if (cols.length < 7) continue
     const domain = cols[0].trim()
-    const exp = Number(cols[4])
+    let exp = Number(cols[4])
+    // Normalize Windows Chromium 17-digit FILETIME (microseconds since 1601) to Unix seconds
+    if (Number.isFinite(exp) && exp > 1e12) exp = Math.floor(exp / 1e6 - 11644473600)
     if (!YT_COOKIE_DOMAIN.test(domain)) continue
     if (Number.isFinite(exp) && exp > 0 && exp < nowSec) continue
-    kept.push({ line: trimmed, domain, name: cols[5] })
+    cols[4] = Number.isFinite(exp) && exp > 0 ? String(Math.floor(exp)) : '0'
+    const normalized = (isHttpOnly ? '#HttpOnly_' : '') + cols.join('\t')
+    kept.push({ line: normalized, domain, name: cols[5] })
   }
   const format = (arr) => '# Netscape HTTP Cookie File\n' + arr.map((x) => x.line).join('\n') + '\n'
   let out = format(kept)
@@ -146,6 +151,20 @@ function filterYouTubeCookies(raw) {
     out = format(kept.filter((x) => KEY_COOKIE_NAMES.test(x.name)))
   }
   return out
+}
+
+function parseYouTubeCookieJar(raw) {
+  const jar = new Map()
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t || (t.startsWith('#') && !t.startsWith('#HttpOnly_'))) continue
+    const body = t.startsWith('#HttpOnly_') ? t.slice('#HttpOnly_'.length) : t
+    const c = body.split('\t')
+    if (c.length < 7) continue
+    const dom = c[0].trim().toLowerCase()
+    if (dom.endsWith('youtube.com')) jar.set(c[5], c[6])
+  }
+  return jar
 }
 
 export function createEngine({ post, store, secrets = null, log = console }) {
@@ -176,18 +195,27 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     hasTempCookie = true
     return tempCookiePath
   }
-  function ytdlAuthArgs(cfg = S.auth) {
-    if (!cfg) return []
-    if (cfg.kind === 'file' && cfg.filePath) return ['--cookies', cfg.filePath]
-    if ((cfg.kind === 'text' || cfg.kind === 'browser') && hasTempCookie) return ['--cookies', tempCookiePath]
-    if (cfg.kind === 'browser' && BROWSERS.includes(cfg.browser)) return ['--cookies-from-browser', cfg.browser]
-    return []
+  function readActiveCookieText(cfg = S.auth) {
+    if (!cfg) return null
+    if (cfg.kind === 'file' && cfg.filePath && fs.existsSync(cfg.filePath)) return fs.readFileSync(cfg.filePath, 'utf8')
+    if ((cfg.kind === 'text' || cfg.kind === 'browser') && hasTempCookie && fs.existsSync(tempCookiePath)) return fs.readFileSync(tempCookiePath, 'utf8')
+    return null
   }
-  function mpvAuthArgs(cfg = S.auth) {
-    if (!cfg || mpvNoAuth) return []
-    if (cfg.kind === 'file' && cfg.filePath) return ['--ytdl-raw-options-append=cookies=' + cfg.filePath.replace(/\\/g, '/')]
-    if ((cfg.kind === 'text' || cfg.kind === 'browser') && hasTempCookie) return ['--ytdl-raw-options-append=cookies=' + tempCookiePath.replace(/\\/g, '/')]
-    // Never pass live --cookies-from-browser to mpv (open browser locks DB and breaks all public songs)
+  async function withDisposableCookies(fn, cfg = S.auth) {
+    const text = readActiveCookieText(cfg)
+    if (text) {
+      const copyPath = path.join(os.tmpdir(), `wavedeck-ck-${process.pid}-${uid()}.txt`)
+      fs.writeFileSync(copyPath, text, { encoding: 'utf8', mode: 0o600 })
+      try { return await fn(['--cookies', copyPath]) }
+      finally { try { fs.unlinkSync(copyPath) } catch (e) {} }
+    }
+    if (cfg && cfg.kind === 'browser' && BROWSERS.includes(cfg.browser)) {
+      return await fn(['--cookies-from-browser', cfg.browser])
+    }
+    return await fn([])
+  }
+  function mpvAuthArgs() {
+    // Public YouTube/YTM tracks play cleanly without cookies and avoid triggering YouTube session rotation
     return []
   }
 
@@ -498,6 +526,107 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   }
 
   // ---------------------------------------------------------------- YouTube Music cookie auth & library
+  async function fetchYtmPlaylistsFromCookies(cookieText) {
+    const jar = parseYouTubeCookieJar(cookieText)
+    if (!jar.size) return { loggedIn: false, playlists: [] }
+    const cookieHdr = [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    const origin = 'https://music.youtube.com'
+
+    const pageRes = await fetch(origin + '/library/playlists', {
+      headers: { cookie: cookieHdr, 'user-agent': ua, 'accept-language': 'en-US,en;q=0.9' },
+    })
+    const html = await pageRes.text()
+    const loggedIn = /"LOGGED_IN":true/.test(html)
+    if (!loggedIn) return { loggedIn: false, playlists: [] }
+
+    const ver = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] || '1.20260101.01.00'
+    const visitor = html.match(/"VISITOR_DATA":"([^"]+)"/)?.[1]
+    const pageId = html.match(/"DELEGATED_SESSION_ID":"([^"]+)"/)?.[1]
+    const sessionIdx = html.match(/"SESSION_INDEX":"([^"]+)"/)?.[1] || '0'
+    const ts = Math.floor(Date.now() / 1000)
+    const mkHash = (val) => `${ts}_${crypto.createHash('sha1').update(`${ts} ${val} ${origin}`).digest('hex')}`
+    const authParts = []
+    if (jar.get('SAPISID')) authParts.push('SAPISIDHASH ' + mkHash(jar.get('SAPISID')))
+    if (jar.get('__Secure-1PAPISID')) authParts.push('SAPISID1PHASH ' + mkHash(jar.get('__Secure-1PAPISID')))
+    if (jar.get('__Secure-3PAPISID')) authParts.push('SAPISID3PHASH ' + mkHash(jar.get('__Secure-3PAPISID')))
+
+    const hdrs = {
+      'content-type': 'application/json',
+      cookie: cookieHdr,
+      origin,
+      referer: origin + '/library/playlists',
+      'x-origin': origin,
+      'x-goog-authuser': sessionIdx,
+      'x-youtube-client-name': '67',
+      'x-youtube-client-version': ver,
+      'user-agent': ua,
+    }
+    if (authParts.length) hdrs.authorization = authParts.join(' ')
+    if (visitor) hdrs['x-goog-visitor-id'] = visitor
+    if (pageId) hdrs['x-goog-pageid'] = pageId
+
+    const bRes = await fetch(origin + '/youtubei/v1/browse?prettyPrint=false', {
+      method: 'POST',
+      headers: hdrs,
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB_REMIX', clientVersion: ver, hl: 'en', gl: 'VN' } },
+        browseId: 'FEmusic_liked_playlists',
+      }),
+    })
+    if (!bRes.ok) return { loggedIn: true, playlists: [] }
+    const bj = await bRes.json()
+    const seen = new Set(), playlists = []
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return
+      if (Array.isArray(o)) { for (const x of o) walk(x); return }
+      if (o.musicTwoRowItemRenderer) {
+        const r = o.musicTwoRowItemRenderer
+        const title = (r.title && r.title.runs || []).map((x) => x.text).join('').trim()
+        const sub = (r.subtitle && r.subtitle.runs || []).map((x) => x.text).join('').trim()
+        const bid = r.navigationEndpoint && r.navigationEndpoint.browseEndpoint && r.navigationEndpoint.browseEndpoint.browseId
+        let pid = bid && bid.startsWith('VL') ? bid.slice(2) : null
+        if (!pid) {
+          const m = JSON.stringify(r.thumbnailOverlay || '').match(/"playlistId":"([^"]+)"/)
+          if (m) pid = m[1]
+        }
+        if (title && pid && !seen.has(pid) && pid !== 'SE') {
+          seen.add(pid)
+          playlists.push({ id: pid, title, sub, url: `https://music.youtube.com/playlist?list=${pid}` })
+        }
+      }
+      for (const v of Object.values(o)) walk(v)
+    }
+    walk(bj)
+    return { loggedIn: true, playlists }
+  }
+
+  async function listMyPlaylists() {
+    if (!S.auth) throw new Error('Sign in to YouTube Music first')
+    S.busy = { what: 'loading your YouTube Music playlists', url: 'music.youtube.com' }; pub()
+    try {
+      const ck = readActiveCookieText()
+      if (ck) {
+        const r = await fetchYtmPlaylistsFromCookies(ck).catch(() => null)
+        if (r && r.loggedIn && r.playlists.length) return { playlists: r.playlists }
+        if (r && !r.loggedIn) {
+          throw new Error('YouTube rotated your Chrome session after Chrome reopened. Export cookies.txt from a Chrome Incognito window (sign in → export → close Incognito) or use Firefox so it stays signed in')
+        }
+      }
+      const raw = await withDisposableCookies((authArgs) =>
+        run('yt-dlp', [...authArgs, '-J', '--flat-playlist', '--no-warnings', '--playlist-end', '50', '--', 'https://www.youtube.com/feed/playlists'], { timeout: 60000 })
+      )
+      const d = JSON.parse(raw)
+      const playlists = (d.entries || [])
+        .filter((e) => e && e.title && (e.id || e.url))
+        .map((e) => {
+          const url = e.url && isUrl(e.url) ? e.url : `https://www.youtube.com/playlist?list=${e.id}`
+          return { id: e.id || uid(), title: e.title, sub: e.playlist_count ? `${e.playlist_count} tracks` : '', url }
+        })
+      return { playlists }
+    } finally { S.busy = null; pub() }
+  }
+
   async function authConnect({ kind, browser, filePath, cookiesText }) {
     let candidate = null, wroteTemp = false
     if (kind === 'browser') {
@@ -520,12 +649,11 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     }
 
     S.busy = { what: 'verifying session', url: candidate.label }; pub()
+    const probeFile = path.join(os.tmpdir(), `wavedeck-probe-${process.pid}-${uid()}.txt`)
     try {
-      // For browser sign-in, snapshot cookies into tempCookiePath so reopening Chrome/Edge never locks WaveDeck out!
       const authArgs = candidate.kind === 'browser'
-        ? ['--cookies-from-browser', candidate.browser, '--cookies', tempCookiePath]
-        : ytdlAuthArgs(candidate)
-      if (candidate.kind === 'browser') wroteTemp = true
+        ? ['--cookies-from-browser', candidate.browser, '--cookies', probeFile]
+        : (fs.writeFileSync(probeFile, readActiveCookieText(candidate) || '', { encoding: 'utf8', mode: 0o600 }), ['--cookies', probeFile])
       const args = [...authArgs, '-J', '--flat-playlist', '--no-warnings', '--playlist-end', '1', '--']
       let ok = false, lastErr = null
       for (const testUrl of ['https://music.youtube.com/playlist?list=LM', 'https://www.youtube.com/playlist?list=WL']) {
@@ -536,8 +664,8 @@ export function createEngine({ post, store, secrets = null, log = console }) {
         } catch (e) { lastErr = e }
       }
       if (!ok) throw lastErr || new Error('could not verify YouTube Music session')
-      if (candidate.kind === 'browser' && fs.existsSync(tempCookiePath)) {
-        const filtered = filterYouTubeCookies(fs.readFileSync(tempCookiePath, 'utf8'))
+      if (candidate.kind === 'browser' && fs.existsSync(probeFile)) {
+        const filtered = filterYouTubeCookies(fs.readFileSync(probeFile, 'utf8'))
         writeTempCookie(filtered)
         if (secrets) await secrets.set('ytm.cookies', filtered)
       } else if (candidate.kind === 'text' && secrets) {
@@ -548,16 +676,14 @@ export function createEngine({ post, store, secrets = null, log = console }) {
       mpvNoAuth = false
       S.auth = candidate
       save(); pub()
-      if (mpv) {
-        const wasPlaying = !S.player.paused, curIdx = S.qi, curPos = clock()
-        shutdownMpv()
-        if (wasPlaying && curIdx >= 0) load(curIdx, { resume: curPos }).catch(() => {})
-      }
       return { message: `Connected (${candidate.label})` }
     } catch (e) {
       if (wroteTemp && (!S.auth || (S.auth.kind !== 'text' && S.auth.kind !== 'browser'))) clearTempCookie()
       throw e
-    } finally { S.busy = null; pub() }
+    } finally {
+      try { fs.unlinkSync(probeFile) } catch (e) {}
+      S.busy = null; pub()
+    }
   }
 
   async function authDisconnect() {
@@ -581,7 +707,9 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     if (!spec) throw new Error('unknown library source')
     S.busy = { what: 'syncing ' + spec.name, url: spec.url }; pub()
     try {
-      const raw = await run('yt-dlp', [...ytdlAuthArgs(), '-J', '--flat-playlist', '--no-warnings', '--playlist-end', String(spec.limit), '--', spec.url], { timeout: 120000 })
+      const raw = await withDisposableCookies((authArgs) =>
+        run('yt-dlp', [...authArgs, '-J', '--flat-playlist', '--no-warnings', '--playlist-end', String(spec.limit), '--', spec.url], { timeout: 120000 })
+      )
       const d = JSON.parse(raw)
       const tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
       const existing = S.tapes.find((t) => t.kind === 'youtube' && t.url === spec.url)
@@ -658,10 +786,12 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     S.busy = { what: 'reading the link', url }; pub()
     try {
       const baseArgs = ['-J', '--flat-playlist', '--no-warnings', '--', url]
-      const safeAuth = S.auth && S.auth.kind === 'browser' && !hasTempCookie ? [] : ytdlAuthArgs()
       let raw
-      try { raw = await run('yt-dlp', [...safeAuth, ...baseArgs], { timeout: 120000 }) }
-      catch (e) { if (!safeAuth.length) throw e; raw = await run('yt-dlp', baseArgs, { timeout: 120000 }) }
+      try {
+        raw = await withDisposableCookies((authArgs) => run('yt-dlp', [...authArgs, ...baseArgs], { timeout: 120000 }))
+      } catch (e) {
+        raw = await run('yt-dlp', baseArgs, { timeout: 120000 })
+      }
       const d = JSON.parse(raw)
       if (d._type === 'playlist') {
         const tracks = (d.entries || []).filter((e) => e && (e.url || e.id)).map(trackFrom)
@@ -689,11 +819,11 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     try {
       const limitArgs = /feed\/history/.test(t.url) ? ['--playlist-end', '50'] : []
       const baseArgs = ['-J', '--flat-playlist', '--no-warnings', ...limitArgs, '--', t.url]
-      const auth = ytdlAuthArgs()
       let raw
-      try { raw = await run('yt-dlp', [...auth, ...baseArgs], { timeout: 120000 }) }
-      catch (e) {
-        if (!auth.length || /list=(LM|LL|WL)|feed\/history/.test(t.url)) throw e
+      try {
+        raw = await withDisposableCookies((authArgs) => run('yt-dlp', [...authArgs, ...baseArgs], { timeout: 120000 }))
+      } catch (e) {
+        if (/list=(LM|LL|WL)|feed\/history/.test(t.url)) throw e
         raw = await run('yt-dlp', baseArgs, { timeout: 120000 })
       }
       const d = JSON.parse(raw)
@@ -883,14 +1013,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
     const hit = vurls.get(t.url)
     if (hit && Date.now() - hit.at < 3600e3) return hit.url
     const baseArgs = ['-g', '--no-warnings', '-f', 'bv*[height<=360][vcodec!*=av01]/bv*[height<=480]/b[height<=480]/b', '--', t.url]
-    const safeAuth = S.auth && S.auth.kind === 'browser' && !hasTempCookie ? [] : ytdlAuthArgs()
-    let out
-    try {
-      out = await run('yt-dlp', [...safeAuth, ...baseArgs], { timeout: 60000 })
-    } catch (e) {
-      if (!safeAuth.length) throw e
-      out = await run('yt-dlp', baseArgs, { timeout: 60000 })
-    }
+    const out = await run('yt-dlp', baseArgs, { timeout: 60000 })
     const url = out.split(/\r?\n/).map((s) => s.trim()).find(isUrl)
     if (!url) throw new Error('no video stream')
     if (vurls.size >= MAX_VURLS) vurls.delete(vurls.keys().next().value)
@@ -989,6 +1112,7 @@ export function createEngine({ post, store, secrets = null, log = console }) {
   const handlers = {
     'wd.state': async () => { await ready; return snapshot() },
     'wd.tracks': tracks, 'wd.add': add, 'wd.search': search, 'wd.addTrack': addTrack, 'wd.importPlaylist': importPlaylist,
+    'wd.listMyPlaylists': listMyPlaylists,
     'wd.authConnect': authConnect, 'wd.authDisconnect': authDisconnect, 'wd.syncLibrary': syncLibrary,
     'wd.sync': sync, 'wd.create': create, 'wd.rename': rename, 'wd.delete': del,
     'wd.removeTrack': removeTrack, 'wd.copy': copy,
